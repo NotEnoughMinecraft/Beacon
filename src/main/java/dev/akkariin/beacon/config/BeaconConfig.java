@@ -2,46 +2,54 @@ package dev.akkariin.beacon.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.Objects;
 
 /**
- * Configuration for the Beacon mod IPC server and safety controller.
- * Reads from {@code config/beacon.json} and applies JVM system property overrides.
+ * JSON configuration for the Beacon mod IPC server, safety controller, and automated validator.
+ * Stored at {@code config/beacon.json} with no JVM system property or environment variable overrides.
  */
 public final class BeaconConfig {
 
+    public static final String FILE_NAME = "beacon.json";
     public static final String DEFAULT_HOST = "127.0.0.1";
     public static final int DEFAULT_PORT = 25580;
     public static final String DEFAULT_ABORT_KEY = "F8";
+    public static final long MIN_SESSION_TTL_MS = 1_000L;
     public static final long DEFAULT_SESSION_TTL_MS = 15_000L;
     public static final long MAX_SESSION_TTL_MS = 30_000L;
+    public static final long MIN_RPC_TIMEOUT_MS = 500L;
     public static final long DEFAULT_RPC_TIMEOUT_MS = 10_000L;
+    public static final long MAX_RPC_TIMEOUT_MS = 300_000L;
 
-    public static final String PROP_IPC_HOST = "beacon.ipc.host";
-    public static final String PROP_IPC_PORT = "beacon.ipc.port";
-    public static final String PROP_IPC_TOKEN = "beacon.ipc.token";
-    public static final String PROP_IPC_AUTH = "beacon.ipc.auth";
-    public static final String PROP_ABORT_KEY = "beacon.safety.abortKey";
-
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private String host;
-    private int port;
-    private String token;
-    private boolean authEnabled;
-    private String abortKey;
-    private long defaultSessionTtlMs;
-    private long defaultRpcTimeoutMs;
+    public record ApplyResult(boolean bindChanged, boolean runtimeChanged) {
+    }
+
+    private volatile String host;
+    private volatile int port;
+    private volatile String configuredToken;
+    private volatile String token;
+    private volatile boolean authEnabled;
+    private volatile String abortKey;
+    private volatile long defaultSessionTtlMs;
+    private volatile long defaultRpcTimeoutMs;
+    private volatile boolean autoTest;
+    private volatile boolean autoTestExit;
 
     public BeaconConfig(
             String host,
@@ -52,24 +60,44 @@ public final class BeaconConfig {
             long defaultSessionTtlMs,
             long defaultRpcTimeoutMs
     ) {
+        this(host, port, token, authEnabled, abortKey, defaultSessionTtlMs, defaultRpcTimeoutMs, false, false);
+    }
+
+    public BeaconConfig(
+            String host,
+            int port,
+            String token,
+            boolean authEnabled,
+            String abortKey,
+            long defaultSessionTtlMs,
+            long defaultRpcTimeoutMs,
+            boolean autoTest,
+            boolean autoTestExit
+    ) {
         this.host = (host == null || host.isBlank()) ? DEFAULT_HOST : host.trim();
         this.port = port < 0 || port > 65535 ? DEFAULT_PORT : port;
-        this.token = (token == null || token.isBlank()) ? generateToken() : token.trim();
+        String normalizedToken = token == null ? "" : token.trim();
+        this.configuredToken = normalizedToken;
+        this.token = normalizedToken.isEmpty() ? generateToken() : normalizedToken;
         this.authEnabled = authEnabled;
         this.abortKey = (abortKey == null || abortKey.isBlank()) ? DEFAULT_ABORT_KEY : abortKey.trim();
-        this.defaultSessionTtlMs = Math.clamp(defaultSessionTtlMs <= 0 ? DEFAULT_SESSION_TTL_MS : defaultSessionTtlMs, 1000L, MAX_SESSION_TTL_MS);
-        this.defaultRpcTimeoutMs = defaultRpcTimeoutMs <= 0 ? DEFAULT_RPC_TIMEOUT_MS : defaultRpcTimeoutMs;
+        this.defaultSessionTtlMs = clampSessionTtl(defaultSessionTtlMs);
+        this.defaultRpcTimeoutMs = clampRpcTimeout(defaultRpcTimeoutMs);
+        this.autoTest = autoTest;
+        this.autoTestExit = autoTestExit;
     }
 
     public static BeaconConfig createDefault() {
         return new BeaconConfig(
                 DEFAULT_HOST,
                 DEFAULT_PORT,
-                generateToken(),
+                "",
                 true,
                 DEFAULT_ABORT_KEY,
                 DEFAULT_SESSION_TTL_MS,
-                DEFAULT_RPC_TIMEOUT_MS
+                DEFAULT_RPC_TIMEOUT_MS,
+                false,
+                false
         );
     }
 
@@ -81,51 +109,53 @@ public final class BeaconConfig {
                 authEnabled,
                 DEFAULT_ABORT_KEY,
                 DEFAULT_SESSION_TTL_MS,
-                DEFAULT_RPC_TIMEOUT_MS
+                DEFAULT_RPC_TIMEOUT_MS,
+                false,
+                false
         );
+    }
+
+    public static long clampSessionTtl(long value) {
+        long candidate = value <= 0 ? DEFAULT_SESSION_TTL_MS : value;
+        return Math.clamp(candidate, MIN_SESSION_TTL_MS, MAX_SESSION_TTL_MS);
+    }
+
+    public static long clampRpcTimeout(long value) {
+        long candidate = value <= 0 ? DEFAULT_RPC_TIMEOUT_MS : value;
+        return Math.clamp(candidate, MIN_RPC_TIMEOUT_MS, MAX_RPC_TIMEOUT_MS);
     }
 
     public static BeaconConfig load(Path configDir) {
         Objects.requireNonNull(configDir, "configDir");
-        Path configFile = configDir.resolve("beacon.json");
+        Path configFile = configDir.resolve(FILE_NAME);
 
         String host = DEFAULT_HOST;
         int port = DEFAULT_PORT;
-        String token = null;
+        String token = "";
         boolean authEnabled = true;
         String abortKey = DEFAULT_ABORT_KEY;
         long sessionTtlMs = DEFAULT_SESSION_TTL_MS;
         long rpcTimeoutMs = DEFAULT_RPC_TIMEOUT_MS;
+        boolean autoTest = false;
+        boolean autoTestExit = false;
 
         boolean fileExisted = Files.isRegularFile(configFile);
         if (fileExisted) {
             try {
                 String raw = Files.readString(configFile, StandardCharsets.UTF_8);
                 if (JsonParser.parseString(raw) instanceof JsonObject obj) {
-                    if (obj.has("host") && obj.get("host").isJsonPrimitive()) {
-                        host = obj.get("host").getAsString();
-                    }
-                    if (obj.has("port") && obj.get("port").isJsonPrimitive()) {
-                        port = obj.get("port").getAsInt();
-                    }
-                    if (obj.has("token") && obj.get("token").isJsonPrimitive()) {
-                        token = obj.get("token").getAsString();
-                    }
-                    if (obj.has("authEnabled") && obj.get("authEnabled").isJsonPrimitive()) {
-                        authEnabled = obj.get("authEnabled").getAsBoolean();
-                    }
-                    if (obj.has("abortKey") && obj.get("abortKey").isJsonPrimitive()) {
-                        abortKey = obj.get("abortKey").getAsString();
-                    }
-                    if (obj.has("defaultSessionTtlMs") && obj.get("defaultSessionTtlMs").isJsonPrimitive()) {
-                        sessionTtlMs = obj.get("defaultSessionTtlMs").getAsLong();
-                    }
-                    if (obj.has("defaultRpcTimeoutMs") && obj.get("defaultRpcTimeoutMs").isJsonPrimitive()) {
-                        rpcTimeoutMs = obj.get("defaultRpcTimeoutMs").getAsLong();
-                    }
+                    host = readString(obj, "host", host);
+                    port = readInt(obj, "port", port);
+                    token = readString(obj, "token", token);
+                    authEnabled = readBoolean(obj, "authEnabled", authEnabled);
+                    abortKey = readString(obj, "abortKey", abortKey);
+                    sessionTtlMs = readLong(obj, "defaultSessionTtlMs", sessionTtlMs);
+                    rpcTimeoutMs = readLong(obj, "defaultRpcTimeoutMs", rpcTimeoutMs);
+                    autoTest = readBoolean(obj, "autoTest", autoTest);
+                    autoTestExit = readBoolean(obj, "autoTestExit", autoTestExit);
                 }
             } catch (Exception ignored) {
-                // Fall back cleanly to defaults + system properties.
+                // Fall back cleanly to defaults if beacon.json is unreadable or malformed.
             }
         }
 
@@ -136,57 +166,109 @@ public final class BeaconConfig {
                 authEnabled,
                 abortKey,
                 sessionTtlMs,
-                rpcTimeoutMs
+                rpcTimeoutMs,
+                autoTest,
+                autoTestExit
         );
 
         if (!fileExisted) {
             config.saveQuietly(configDir);
         }
 
-        config.applySystemProperties();
         return config;
     }
 
-    public void applySystemProperties() {
-        String propHost = System.getProperty(PROP_IPC_HOST);
-        if (propHost != null && !propHost.isBlank()) {
-            this.host = propHost.trim();
-        }
-        String propPort = System.getProperty(PROP_IPC_PORT);
-        if (propPort != null && !propPort.isBlank()) {
-            try {
-                int parsed = Integer.parseInt(propPort.trim());
-                if (parsed >= 0 && parsed <= 65535) {
-                    this.port = parsed;
-                }
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        String propToken = System.getProperty(PROP_IPC_TOKEN);
-        if (propToken != null && !propToken.isBlank()) {
-            this.token = propToken.trim();
-        }
-        String propAuth = System.getProperty(PROP_IPC_AUTH);
-        if (propAuth != null && !propAuth.isBlank()) {
-            this.authEnabled = Boolean.parseBoolean(propAuth.trim());
-        }
-        String propAbortKey = System.getProperty(PROP_ABORT_KEY);
-        if (propAbortKey != null && !propAbortKey.isBlank()) {
-            this.abortKey = propAbortKey.trim();
-        }
+    public synchronized BeaconConfig copy() {
+        BeaconConfig clone = new BeaconConfig(
+                host,
+                port,
+                configuredToken,
+                authEnabled,
+                abortKey,
+                defaultSessionTtlMs,
+                defaultRpcTimeoutMs,
+                autoTest,
+                autoTestExit
+        );
+        clone.token = this.token;
+        return clone;
     }
 
-    public void save(Path configDir) throws IOException {
-        Files.createDirectories(configDir);
-        Path configFile = configDir.resolve("beacon.json");
+    /**
+     * Applies updated settings in-place and reports whether the IPC server must rebind
+     * or only refresh {@code beacon-runtime.json}.
+     *
+     * <p>When {@code configuredToken} stays empty before and after the update, the existing
+     * ephemeral session token is preserved so unrelated changes do not drop connected clients.</p>
+     */
+    public synchronized ApplyResult applyFrom(BeaconConfig updated) {
+        Objects.requireNonNull(updated, "updated");
+        boolean bindChanged = !Objects.equals(this.host, updated.host) || this.port != updated.port;
+        boolean authChanged = this.authEnabled != updated.authEnabled;
+        boolean tokenConfigChanged = !Objects.equals(this.configuredToken, updated.configuredToken);
+
+        this.host = updated.host;
+        this.port = updated.port;
+        this.authEnabled = updated.authEnabled;
+        this.abortKey = updated.abortKey;
+        this.defaultSessionTtlMs = updated.defaultSessionTtlMs;
+        this.defaultRpcTimeoutMs = updated.defaultRpcTimeoutMs;
+        this.autoTest = updated.autoTest;
+        this.autoTestExit = updated.autoTestExit;
+
+        boolean effectiveTokenChanged = false;
+        if (tokenConfigChanged) {
+            this.configuredToken = updated.configuredToken;
+            this.token = updated.configuredToken.isEmpty() ? generateToken() : updated.configuredToken;
+            effectiveTokenChanged = true;
+        }
+
+        return new ApplyResult(bindChanged, bindChanged || authChanged || effectiveTokenChanged);
+    }
+
+    /**
+     * Restores an exact snapshot including its active ephemeral token (used on IPC rebind rollback).
+     */
+    public synchronized void restoreFrom(BeaconConfig snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        this.host = snapshot.host;
+        this.port = snapshot.port;
+        this.configuredToken = snapshot.configuredToken;
+        this.token = snapshot.token;
+        this.authEnabled = snapshot.authEnabled;
+        this.abortKey = snapshot.abortKey;
+        this.defaultSessionTtlMs = snapshot.defaultSessionTtlMs;
+        this.defaultRpcTimeoutMs = snapshot.defaultRpcTimeoutMs;
+        this.autoTest = snapshot.autoTest;
+        this.autoTestExit = snapshot.autoTestExit;
+    }
+
+    public JsonObject toJson() {
         JsonObject obj = new JsonObject();
         obj.addProperty("host", host);
         obj.addProperty("port", port);
+        obj.addProperty("token", configuredToken);
         obj.addProperty("authEnabled", authEnabled);
         obj.addProperty("abortKey", abortKey);
         obj.addProperty("defaultSessionTtlMs", defaultSessionTtlMs);
         obj.addProperty("defaultRpcTimeoutMs", defaultRpcTimeoutMs);
-        Files.writeString(configFile, GSON.toJson(obj) + "\n", StandardCharsets.UTF_8);
+        obj.addProperty("autoTest", autoTest);
+        obj.addProperty("autoTestExit", autoTestExit);
+        return obj;
+    }
+
+    public void save(Path configDir) throws IOException {
+        Objects.requireNonNull(configDir, "configDir");
+        Files.createDirectories(configDir);
+        Path configFile = configDir.resolve(FILE_NAME);
+        String content = GSON.toJson(toJson()) + "\n";
+        Path tempFile = configFile.resolveSibling(FILE_NAME + ".tmp");
+        Files.writeString(tempFile, content, StandardCharsets.UTF_8);
+        try {
+            Files.move(tempFile, configFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException ignored) {
+            Files.move(tempFile, configFile, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     public void saveQuietly(Path configDir) {
@@ -210,6 +292,16 @@ public final class BeaconConfig {
         return port;
     }
 
+    /**
+     * Returns the token persisted in {@code beacon.json} ({@code ""} means auto-generate per launch).
+     */
+    public String getConfiguredToken() {
+        return configuredToken;
+    }
+
+    /**
+     * Returns the active non-blank bearer token used by the IPC server and discovery file.
+     */
     public String getToken() {
         return token;
     }
@@ -234,5 +326,51 @@ public final class BeaconConfig {
 
     public long getDefaultRpcTimeoutMs() {
         return defaultRpcTimeoutMs;
+    }
+
+    public boolean isAutoTestEnabled() {
+        return autoTest;
+    }
+
+    public boolean isAutoTestExitEnabled() {
+        return autoTestExit;
+    }
+
+    private static String readString(JsonObject obj, String key, String fallback) {
+        JsonElement el = obj.get(key);
+        if (el instanceof JsonPrimitive prim && prim.isString()) {
+            return prim.getAsString();
+        }
+        return fallback;
+    }
+
+    private static boolean readBoolean(JsonObject obj, String key, boolean fallback) {
+        JsonElement el = obj.get(key);
+        if (el instanceof JsonPrimitive prim && prim.isBoolean()) {
+            return prim.getAsBoolean();
+        }
+        return fallback;
+    }
+
+    private static int readInt(JsonObject obj, String key, int fallback) {
+        JsonElement el = obj.get(key);
+        if (el instanceof JsonPrimitive prim && prim.isNumber()) {
+            try {
+                return prim.getAsInt();
+            } catch (Exception ignored) {
+            }
+        }
+        return fallback;
+    }
+
+    private static long readLong(JsonObject obj, String key, long fallback) {
+        JsonElement el = obj.get(key);
+        if (el instanceof JsonPrimitive prim && prim.isNumber()) {
+            try {
+                return prim.getAsLong();
+            } catch (Exception ignored) {
+            }
+        }
+        return fallback;
     }
 }

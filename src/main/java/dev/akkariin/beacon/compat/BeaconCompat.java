@@ -110,6 +110,10 @@ public interface BeaconCompat {
 
     boolean isWidgetVisible(AbstractWidget widget);
 
+    void setWidgetVisible(AbstractWidget widget, boolean visible);
+
+    void extractWidget(AbstractWidget widget, GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick);
+
     /**
      * Returns the stringified value if {@code widget} is a cycle button, otherwise {@code null}.
      */

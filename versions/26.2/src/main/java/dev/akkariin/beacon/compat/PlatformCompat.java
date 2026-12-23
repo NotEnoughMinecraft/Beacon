@@ -139,6 +139,16 @@ public final class PlatformCompat implements BeaconCompat {
     }
 
     @Override
+    public void setWidgetVisible(AbstractWidget widget, boolean visible) {
+        widget.visible = visible;
+    }
+
+    @Override
+    public void extractWidget(AbstractWidget widget, GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        widget.extractRenderState(graphics, mouseX, mouseY, partialTick);
+    }
+
+    @Override
     public String tryGetCycleButtonValue(GuiEventListener widget) {
         if (widget instanceof CycleButton<?> cb) {
             return String.valueOf(cb.getValue());

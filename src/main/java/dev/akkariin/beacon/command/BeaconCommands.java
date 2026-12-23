@@ -10,6 +10,7 @@ import dev.akkariin.beacon.safety.SafetyStateSnapshot;
 import dev.akkariin.beacon.service.debug.ChatService;
 import dev.akkariin.beacon.service.ui.BeaconKeyMappings;
 import dev.akkariin.beacon.test.BeaconAutoValidator;
+import dev.akkariin.beacon.ui.BeaconConfigScreen;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
@@ -53,6 +54,8 @@ public final class BeaconCommands {
                                 .executes(ctx -> showIpcInfo(beaconClient, ctx.getSource())))
                         .then(ClientCommands.literal("test")
                                 .executes(ctx -> runValidator(beaconClient, ctx.getSource())))
+                        .then(ClientCommands.literal("config")
+                                .executes(ctx -> openConfig(beaconClient, ctx.getSource())))
                 )
         );
     }
@@ -148,9 +151,14 @@ public final class BeaconCommands {
             sendFeedback(source, Component.literal("  Bearer token: " + maskToken(config.getToken()))
                     .withStyle(ChatFormatting.GRAY));
         } else {
-            sendFeedback(source, Component.literal("  Bearer auth disabled (-Dbeacon.ipc.auth=false)")
+            sendFeedback(source, Component.literal("  Bearer auth disabled (config/beacon.json: authEnabled=false)")
                     .withStyle(ChatFormatting.YELLOW));
         }
+        return 1;
+    }
+
+    private static int openConfig(BeaconClient beaconClient, FabricClientCommandSource source) {
+        BeaconConfigScreen.openDeferred(beaconClient);
         return 1;
     }
 

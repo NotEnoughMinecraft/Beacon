@@ -147,6 +147,12 @@ public final class IpcServer implements AutoCloseable {
         return discoveryFile;
     }
 
+    public synchronized void refreshDiscoveryFile() throws IOException {
+        if (started && discoveryFile != null && boundPort > 0) {
+            discoveryFile.write(config, boundPort, modVersion, minecraftVersion, startedAtMs);
+        }
+    }
+
     public JsonObject buildHealthJson() {
         JsonObject obj = new JsonObject();
         obj.addProperty("ok", true);

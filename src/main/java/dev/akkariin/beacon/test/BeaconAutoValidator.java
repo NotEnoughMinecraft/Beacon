@@ -58,18 +58,16 @@ import java.util.stream.Stream;
 /**
  * Automated end-to-end validator for Beacon against a live Minecraft 26.1-26.4 client &amp; IPC server.
  *
- * <p>When {@code -Dbeacon.auto_test=true} is enabled, automatically creates/opens an ephemeral
- * singleplayer test world from {@link TitleScreen}, exercises R1–R5 RPC endpoints over HTTP/1.1
- * with Bearer authentication, writes a JSON report, and exits cleanly when
- * {@code -Dbeacon.auto_test.exit=true} is set.</p>
+ * <p>When {@code autoTest: true} is enabled in {@code config/beacon.json}, automatically creates/opens
+ * an ephemeral singleplayer test world from {@link TitleScreen}, exercises R1–R5 RPC endpoints over
+ * HTTP/1.1 with Bearer authentication, writes a JSON report, and exits cleanly when
+ * {@code autoTestExit: true} is set.</p>
  */
 public final class BeaconAutoValidator {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("Beacon-AutoTest");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String TEST_WORLD_ID = "beacon_autotest";
-    private static final String PROP_AUTO_TEST = "beacon.auto_test";
-    private static final String PROP_AUTO_TEST_EXIT = "beacon.auto_test.exit";
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
@@ -85,12 +83,13 @@ public final class BeaconAutoValidator {
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
         }
-        if (!isAutoTestEnabled()) {
+        BeaconConfig config = beaconClient != null ? beaconClient.getConfig() : null;
+        if (config == null || !config.isAutoTestEnabled()) {
             return;
         }
 
-        LOGGER.info("Beacon automated client validator armed (-D{}=true, exit={})",
-                PROP_AUTO_TEST, isAutoExitEnabled());
+        LOGGER.info("Beacon automated client validator armed (config autoTest=true, autoTestExit={})",
+                config.isAutoTestExitEnabled());
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (client == null) {
@@ -123,11 +122,15 @@ public final class BeaconAutoValidator {
     }
 
     public static boolean isAutoTestEnabled() {
-        return Boolean.getBoolean(PROP_AUTO_TEST);
+        return BeaconClient.isInitialized()
+                && BeaconClient.getInstance().getConfig() != null
+                && BeaconClient.getInstance().getConfig().isAutoTestEnabled();
     }
 
     public static boolean isAutoExitEnabled() {
-        return Boolean.getBoolean(PROP_AUTO_TEST_EXIT);
+        return BeaconClient.isInitialized()
+                && BeaconClient.getInstance().getConfig() != null
+                && BeaconClient.getInstance().getConfig().isAutoTestExitEnabled();
     }
 
     public static void runAsync(Minecraft client, @Nullable Consumer<Component> feedback) {
@@ -150,7 +153,8 @@ public final class BeaconAutoValidator {
                 ValidationReport report = runValidationSuite(client, beaconClient, feedback);
                 writeReportFile(client, report);
 
-                if (isAutoExitEnabled()) {
+                boolean autoExit = beaconClient.getConfig() != null && beaconClient.getConfig().isAutoTestExitEnabled();
+                if (autoExit) {
                     if (report.isSuccess()) {
                         LOGGER.info("[Beacon AutoTest] All {} checks passed; stopping client cleanly.",
                                 report.passed().size());
@@ -166,7 +170,7 @@ public final class BeaconAutoValidator {
                 LOGGER.error("[Beacon AutoTest] Unhandled validator error", t);
                 notify(feedback, Component.literal("[Beacon] Validator crashed: " + t.getMessage())
                         .withStyle(ChatFormatting.RED));
-                if (isAutoExitEnabled()) {
+                if (beaconClient.getConfig() != null && beaconClient.getConfig().isAutoTestExitEnabled()) {
                     beaconClient.shutdown();
                     System.exit(1);
                 }

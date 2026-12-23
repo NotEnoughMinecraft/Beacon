@@ -1,0 +1,38 @@
+package dev.akkariin.beacon.compat;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+/**
+ * Version-adaptive {@link Screen} base for Minecraft 26.1–26.3.
+ */
+public abstract class BeaconBaseScreen extends Screen {
+
+    protected BeaconBaseScreen(Component title) {
+        super(title);
+    }
+
+    @Override
+    public final void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        // Rendered inside extractRenderState for strict blur-stratum and glass-layer ordering.
+    }
+
+    @Override
+    public final void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        renderBackgroundLayer(graphics, mouseX, mouseY, partialTick);
+        renderContentLayer(graphics, mouseX, mouseY, partialTick);
+    }
+
+    protected final void renderBlurredSceneBackdrop(GuiGraphicsExtractor graphics, float partialTick) {
+        if (this.minecraft != null && this.minecraft.level == null) {
+            this.extractPanorama(graphics, partialTick);
+        }
+        graphics.nextStratum();
+        this.extractBlurredBackground(graphics);
+    }
+
+    protected abstract void renderBackgroundLayer(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick);
+
+    protected abstract void renderContentLayer(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick);
+}

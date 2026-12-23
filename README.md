@@ -164,15 +164,33 @@ Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly r
   - `/beacon abort` — Abort AI control locally and release keys
   - `/beacon unlock` — Unlock AI control (human-only local command)
   - `/beacon ipc` — Show `beacon-runtime.json` path and masked bearer token hint
+  - `/beacon config` — Open the in-game Beacon configuration screen
   - `/beacon test` — Run the live R1–R5 self-validation suite in-game
 
 ---
 
-## JVM System Properties
+## Configuration (`config/beacon.json`)
 
-- `-Dbeacon.ipc.host=127.0.0.1`
-- `-Dbeacon.ipc.port=25580` (use `0` for ephemeral port)
-- `-Dbeacon.ipc.token=<token>`
-- `-Dbeacon.ipc.auth=true|false`
-- `-Dbeacon.auto_test=true`
-- `-Dbeacon.auto_test.exit=true`
+The client mod is configured exclusively via `<gameDir>/config/beacon.json` and the in-game config screen (`/beacon config` or **Options → Beacon...**). No client-mod JVM `-Dbeacon.*` system properties or environment variables are read.
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 25580,
+  "token": "",
+  "authEnabled": true,
+  "abortKey": "F8",
+  "defaultSessionTtlMs": 15000,
+  "defaultRpcTimeoutMs": 10000,
+  "autoTest": false,
+  "autoTestExit": false
+}
+```
+
+- `host` / `port`: Embedded IPC bind address (`port: 0` selects an ephemeral port; changing host or port restarts the IPC server immediately when saved in the config screen).
+- `token`: Optional static Bearer token. Leave empty (`""`) to generate a fresh random token on every launch (always published to `config/beacon-runtime.json` for MCP bridge discovery).
+- `authEnabled`: Require `Authorization: Bearer <token>` on `/rpc`.
+- `abortKey`: Display label synced from the `key.beacon.abort_ai` binding in Minecraft Controls.
+- `defaultSessionTtlMs`: Default control session lease (`1000`–`30000` ms).
+- `defaultRpcTimeoutMs`: Default RPC call timeout (`500`–`300000` ms).
+- `autoTest` / `autoTestExit`: Automatically launch the R1–R5 singleplayer validator at startup (and optionally close the client afterward). `./gradlew :mc26_x:runAutoTestClient` automatically sets both to `true` in `run-test-26.x/config/beacon.json`.

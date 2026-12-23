@@ -16,6 +16,7 @@ import dev.akkariin.beacon.service.ui.BeaconKeyMappings;
 import dev.akkariin.beacon.service.ui.SafetyOverlayRenderer;
 import dev.akkariin.beacon.service.ui.WorldAndUiRpcRegistrar;
 import dev.akkariin.beacon.test.BeaconAutoValidator;
+import dev.akkariin.beacon.ui.BeaconConfigScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -45,12 +46,17 @@ public final class BeaconClient implements ClientModInitializer {
     private static volatile BeaconClient instance;
     private static final List<ModuleRegistrar> PENDING_REGISTRARS = new CopyOnWriteArrayList<>();
 
+    public record ConfigApplyOutcome(boolean saved, boolean ipcRestarted, boolean ipcRunning, String error) {
+    }
+
     private final AtomicBoolean stopped = new AtomicBoolean(false);
+    private final Object ipcLock = new Object();
+    private Path configDir;
     private BeaconConfig config;
     private SafetyController safetyController;
     private ClientThreadExecutor clientExecutor;
     private RpcDispatcher dispatcher;
-    private IpcServer ipcServer;
+    private volatile IpcServer ipcServer;
     private Thread shutdownHook;
 
     public BeaconClient() {
@@ -92,6 +98,7 @@ public final class BeaconClient implements ClientModInitializer {
 
         Minecraft minecraft = Minecraft.getInstance();
         Path configDir = FabricLoader.getInstance().getConfigDir();
+        this.configDir = configDir;
 
         this.config = BeaconConfig.load(configDir);
         this.clientExecutor = new ClientThreadExecutor(minecraft::execute, minecraft::isSameThread);
@@ -112,15 +119,7 @@ public final class BeaconClient implements ClientModInitializer {
         DebugRpcRegistrar.register(this.dispatcher);
         ServerAndIntegrationRpcRegistrar.register(this.dispatcher);
 
-        this.ipcServer = new IpcServer(
-                config,
-                dispatcher,
-                clientExecutor,
-                configDir,
-                resolveModVersion(),
-                BeaconMod.MINECRAFT_VERSION
-        );
-        this.ipcServer.setHealthSnapshotSupplier(() -> readHealthSnapshot(minecraft));
+        this.ipcServer = createIpcServer(minecraft);
 
         for (ModuleRegistrar registrar : PENDING_REGISTRARS) {
             try {
@@ -141,6 +140,7 @@ public final class BeaconClient implements ClientModInitializer {
         }
 
         BeaconCommands.register(this);
+        BeaconConfigScreen.registerHooks(this);
         BeaconAutoValidator.register(this);
 
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdown());
@@ -172,6 +172,95 @@ public final class BeaconClient implements ClientModInitializer {
 
     public BeaconConfig getConfig() {
         return config;
+    }
+
+    public Path getConfigDir() {
+        return configDir;
+    }
+
+    /**
+     * Validates, persists, and applies an updated {@link BeaconConfig}.
+     * Rebinds the embedded IPC server when host/port changed or the server is currently stopped;
+     * otherwise refreshes {@code beacon-runtime.json} without dropping active listeners.
+     */
+    public ConfigApplyOutcome applyAndSaveConfig(BeaconConfig updated) {
+        if (updated == null || config == null || configDir == null) {
+            return new ConfigApplyOutcome(false, false, isIpcRunning(), "Beacon is not initialized");
+        }
+
+        synchronized (ipcLock) {
+            BeaconConfig previous = config.copy();
+            boolean wasRunning = ipcServer != null && ipcServer.isRunning();
+            BeaconConfig.ApplyResult diff = config.applyFrom(updated);
+            boolean needRestart = diff.bindChanged() || !wasRunning;
+            boolean restarted = false;
+
+            if (needRestart) {
+                if (ipcServer != null) {
+                    ipcServer.stop();
+                }
+                IpcServer candidate = createIpcServer(Minecraft.getInstance());
+                try {
+                    candidate.start();
+                    this.ipcServer = candidate;
+                    restarted = true;
+                    BeaconMod.LOGGER.info("Beacon IPC restarted on http://{}:{} (auth={})",
+                            candidate.getHost(), candidate.getPort(), config.isAuthEnabled());
+                } catch (Exception e) {
+                    BeaconMod.LOGGER.error("Failed to restart Beacon IPC on {}:{}",
+                            config.getHost(), config.getPort(), e);
+                    config.restoreFrom(previous);
+                    boolean restoredRunning = false;
+                    if (wasRunning) {
+                        IpcServer rollback = createIpcServer(Minecraft.getInstance());
+                        try {
+                            rollback.start();
+                            this.ipcServer = rollback;
+                            restoredRunning = true;
+                        } catch (Exception rollbackError) {
+                            BeaconMod.LOGGER.error("Failed to restore previous Beacon IPC listener", rollbackError);
+                        }
+                    }
+                    return new ConfigApplyOutcome(false, false, restoredRunning,
+                            "Bind failed (" + updated.getHost() + ":" + updated.getPort() + "): " + e.getMessage());
+                }
+            } else if (diff.runtimeChanged() && ipcServer != null) {
+                try {
+                    ipcServer.refreshDiscoveryFile();
+                } catch (Exception e) {
+                    BeaconMod.LOGGER.warn("Failed to refresh beacon-runtime.json: {}", e.getMessage());
+                }
+            }
+
+            try {
+                config.save(configDir);
+            } catch (Exception e) {
+                BeaconMod.LOGGER.error("Failed to save config/beacon.json", e);
+                return new ConfigApplyOutcome(false, restarted, isIpcRunning(),
+                        "Save failed: " + e.getMessage());
+            }
+
+            BeaconKeyMappings.syncAbortKeyLabel(safetyController);
+            return new ConfigApplyOutcome(true, restarted, isIpcRunning(), null);
+        }
+    }
+
+    private boolean isIpcRunning() {
+        IpcServer server = this.ipcServer;
+        return server != null && server.isRunning();
+    }
+
+    private IpcServer createIpcServer(Minecraft minecraft) {
+        IpcServer server = new IpcServer(
+                config,
+                dispatcher,
+                clientExecutor,
+                configDir,
+                resolveModVersion(),
+                BeaconMod.MINECRAFT_VERSION
+        );
+        server.setHealthSnapshotSupplier(() -> readHealthSnapshot(minecraft));
+        return server;
     }
 
     public SafetyController getSafetyController() {

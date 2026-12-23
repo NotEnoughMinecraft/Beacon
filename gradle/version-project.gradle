@@ -126,12 +126,30 @@ loom {
         autoTestClient {
             client()
             name "Auto Test Singleplayer Client (${mcVersion})"
-            vmArg "-Dbeacon.auto_test=true"
-            vmArg "-Dbeacon.auto_test.exit=true"
             vmArg "-Dmax.bg.threads=1"
             programArgs("--username", "BeaconAutoTest")
             runDir "${rootProject.projectDir}/run-test-${mcTag}"
         }
+    }
+}
+
+tasks.matching { it.name == 'runAutoTestClient' }.configureEach {
+    doFirst {
+        def cfgFile = rootProject.file("run-test-${mcTag}/config/beacon.json")
+        cfgFile.parentFile.mkdirs()
+        def cfg = [:]
+        if (cfgFile.isFile()) {
+            try {
+                def parsed = new groovy.json.JsonSlurper().parse(cfgFile, 'UTF-8')
+                if (parsed instanceof Map) {
+                    cfg.putAll(parsed)
+                }
+            } catch (ignored) {
+            }
+        }
+        cfg.autoTest = true
+        cfg.autoTestExit = true
+        cfgFile.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(cfg)) + "\n", 'UTF-8')
     }
 }
 
