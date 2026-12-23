@@ -1,13 +1,16 @@
-# Beacon — Minecraft 26.4 Fabric MCP System
+# Beacon — Minecraft 26.1–26.4 Fabric MCP System
 
-Beacon is an all-in-one Model Context Protocol (MCP) bridge and Minecraft `26.4` Fabric mod (`beacon`) designed for AI-assisted project exploration, debugging, UI/input automation, and automated game testing.
+Beacon is an all-in-one Model Context Protocol (MCP) bridge and Minecraft `26.1`–`26.4` Fabric mod (`beacon`) designed for AI-assisted project exploration, debugging, UI/input automation, and automated game testing.
 
 ## Architecture
 
-- **Minecraft `26.4` Fabric Mod (`src/main/`)**:
-  - Embedded HTTP/1.1 + Bearer-token IPC server (`127.0.0.1:25580` by default, writing discovery metadata to `<gameDir>/config/beacon-runtime.json`) backed by Java 25 virtual threads.
-  - Non-blocking `ClientThreadExecutor` and `ScheduledExecutorService` pipelines (timed inputs/drags/chat feedback never block the render loop).
-  - R1–R5 services, Mixins (`input/*`, `render/*`, `network/*`, `fabric/*`), optional `-javaagent` (`BeaconAgent`) live bytecode instrumentation, and soft-integration adapters (`AccountSwitch`, `ViaFabricPlus`).
+- **Multi-Version Fabric Mod (`src/main/`, `src/compat/`, `versions/26.1`–`versions/26.4`)**:
+  - Shared core (`src/main/java`, `src/main/resources`) implementing the embedded HTTP/1.1 + Bearer-token IPC server (`127.0.0.1:25580` by default, writing discovery metadata to `<gameDir>/config/beacon-runtime.json`) backed by Java 25 virtual threads, non-blocking `ClientThreadExecutor` / `ScheduledExecutorService` pipelines, R1–R5 services, shared Mixins, optional `-javaagent` (`BeaconAgent`) live bytecode instrumentation, and soft-integration adapters (`AccountSwitch`, `ViaFabricPlus`).
+  - Thin `BeaconCompat` SPI (`src/compat/` shared version-group Mixins + `versions/26.x/` `PlatformCompat` subprojects) providing compile-time-verified support across all 26.1–26.4 minor series:
+    - `:mc26_1` (`versions/26.1`, `minecraft: ~26.1` — tested on `26.1.2`): GLFW input, pre-26.2 `Gui` API, legacy `Slot` container screen, `fabric-api 0.150.0+26.1.2`
+    - `:mc26_2` (`versions/26.2`, `minecraft: ~26.2` — tested on `26.2`): GLFW input, 26.2 `Gui` API, legacy `Slot` container screen, `fabric-api 0.161.2+26.2`
+    - `:mc26_3` (`versions/26.3`, `minecraft: ~26.3` — tested on `26.3`): SDL3 input, 3-arg `KeyEvent`, legacy `Slot` container screen, `fabric-api 0.165.0+26.3`
+    - `:mc26_4` (`versions/26.4`, `minecraft: ~26.4` — tested on `26.4`): SDL3 input, 4-arg `KeyEvent`, `SlotWidget`/`SlotGroup`, `AbstractCycleButton`, `fabric-api 0.169.4+26.4`
 - **Zero-Dependency Node.js MCP Bridge (`mcp-bridge/`)**:
   - Standard MCP stdio server (`node src/index.mjs`, Node.js `>=22`, zero external npm dependencies).
   - Exposes all R1–R5 MCP tools (`tools/list`, `tools/call`) and live MCP resources (`beacon://*`), automatically discovering `beacon-runtime.json` and recovering across Minecraft restarts.
@@ -17,21 +20,24 @@ Beacon is an all-in-one Model Context Protocol (MCP) bridge and Minecraft `26.4`
 ## Requirements & Build
 
 - **Java**: `25`
-- **Minecraft / Fabric**: `26.4` (`fabric-loader: 0.20.1`, `fabric-api: 0.169.4+26.4`)
+- **Minecraft / Fabric**: `26.1.x` (`fabric-loader >=0.18.4`), `26.2` (`fabric-loader >=0.18.4`), `26.3` (`fabric-loader >=0.19.3`), `26.4.x` (`fabric-loader >=0.20.0`)
 - **Node.js**: `>=22` (tested on Node `24.x`)
 
 ```bash
-# Build & run JUnit 5 mod test suite
-./gradlew clean build
+# Build, run JUnit 5 tests across all 26.1-26.4 subprojects, and collect jars into build/libs/
+./gradlew build
 
-# Run mod unit/integration tests only
+# Run mod unit/integration tests across all versions (or a single subproject like :mc26_1:test)
 ./gradlew test
 
 # Run MCP bridge stdio E2E test suite
 cd mcp-bridge && npm test
 
-# Run unattended Minecraft 26.4 singleplayer R1-R5 live client validator
-xvfb-run -a ./gradlew runAutoTestClient
+# Run unattended singleplayer R1-R5 live client validator for any version
+xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_1:runAutoTestClient --no-daemon
+xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_2:runAutoTestClient --no-daemon
+xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_3:runAutoTestClient --no-daemon
+xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_4:runAutoTestClient --no-daemon
 ```
 
 ---
@@ -84,10 +90,10 @@ node /media/akkariin/disk1/Minecraft/Beacon/mcp-bridge/src/index.mjs \
 
 `beacon_bytecode_export` works out of the box using `MixinService` / `ClassLoader` bytes and ASM `TraceClassVisitor`.
 
-To also enable live post-Mixin JVM class capture (`source: "live"`) and runtime `redefine` / `restore` via `beacon_bytecode_patch`, launch Minecraft with `beacon-1.0.0.jar` as a JVM agent:
+To also enable live post-Mixin JVM class capture (`source: "live"`) and runtime `redefine` / `restore` via `beacon_bytecode_patch`, launch Minecraft with your version's `beacon-1.0.0+mc26.x.jar` as a JVM agent:
 
 ```bash
--javaagent:/path/to/beacon-1.0.0.jar
+-javaagent:/path/to/beacon-1.0.0+mc26.4.jar
 ```
 
 Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly reports `BYTECODE_MODIFY_UNAVAILABLE` along with JVM `Instrumentation` limits (even with `-javaagent`, `Instrumentation#redefineClasses` forbids adding/removing fields or methods or changing class hierarchy).

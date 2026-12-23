@@ -1,6 +1,7 @@
-package dev.akkariin.beacon.mixin.render;
+package dev.akkariin.beacon.mixin.compat;
 
 import dev.akkariin.beacon.service.ui.ScreenshotService;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Final;
@@ -11,8 +12,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Drains queued {@link ScreenshotService} capture requests at the end of {@link GameRenderer#render()}
- * so screenshots capture a complete rendered frame including HUD, screens, and overlays.
+ * Drains queued {@link ScreenshotService} capture requests at the end of
+ * {@code GameRenderer#render(DeltaTracker, boolean)} on Minecraft 26.1-26.2.
  */
 @Mixin(GameRenderer.class)
 public class MixinGameRenderer {
@@ -22,7 +23,7 @@ public class MixinGameRenderer {
     private Minecraft minecraft;
 
     @Inject(method = "render", at = @At("TAIL"))
-    private void beacon$onRenderTail(CallbackInfo ci) {
+    private void beacon$onRenderTail(DeltaTracker deltaTracker, boolean renderLevel, CallbackInfo ci) {
         ScreenshotService.onFrameRendered(this.minecraft);
     }
 }

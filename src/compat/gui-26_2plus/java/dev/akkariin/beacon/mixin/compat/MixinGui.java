@@ -1,4 +1,4 @@
-package dev.akkariin.beacon.mixin.render;
+package dev.akkariin.beacon.mixin.compat;
 
 import com.llamalad7.mixinextras.sugar.Local;
 import dev.akkariin.beacon.service.ui.SafetyOverlayRenderer;
@@ -11,8 +11,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Renders the R5 safety anti-interference overlay on top of HUD, screens, overlays, and toasts,
- * even when {@code options.hideGui == true} (F1), while respecting per-frame screenshot suppression.
+ * Renders the R5 safety anti-interference overlay on top of HUD, screens, overlays, and toasts
+ * on Minecraft 26.2-26.4 ({@code Gui#extractRenderState(DeltaTracker, boolean, boolean)}).
  */
 @Mixin(Gui.class)
 public class MixinGui {

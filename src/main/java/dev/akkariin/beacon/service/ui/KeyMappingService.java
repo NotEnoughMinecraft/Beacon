@@ -3,6 +3,7 @@ package dev.akkariin.beacon.service.ui;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.InputConstants;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
@@ -111,7 +112,7 @@ public final class KeyMappingService {
                     newKey = InputConstants.UNKNOWN;
                 } else {
                     InputService.ResolvedKey resolved = InputService.resolveKey(keyName, "name");
-                    newKey = InputConstants.Type.KEYBOARD.getOrCreate(resolved.scancode());
+                    newKey = BeaconCompat.get().keyboardInputType().getOrCreate(resolved.scancode());
                 }
                 target.setKey(newKey);
                 KeyMapping.resetMapping();

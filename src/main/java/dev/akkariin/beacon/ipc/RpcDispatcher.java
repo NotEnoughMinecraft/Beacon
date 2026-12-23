@@ -2,6 +2,7 @@ package dev.akkariin.beacon.ipc;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.safety.AiControlAbortedException;
 import dev.akkariin.beacon.safety.ControlGuard;
 import dev.akkariin.beacon.safety.SafetyController;
@@ -181,7 +182,7 @@ public final class RpcDispatcher {
         obj.addProperty("ok", true);
         obj.addProperty("modId", "beacon");
         obj.addProperty("modVersion", "1.0.0");
-        obj.addProperty("minecraftVersion", "26.4");
+        obj.addProperty("minecraftVersion", BeaconCompat.resolveRuntimeMinecraftVersion());
         obj.addProperty("pid", ProcessHandle.current().pid());
         obj.add("safety", safetyController.getSnapshot().toJson());
         return obj;

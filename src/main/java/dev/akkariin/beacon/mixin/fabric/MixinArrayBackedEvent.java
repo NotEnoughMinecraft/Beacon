@@ -22,10 +22,6 @@ import java.util.Map;
 public abstract class MixinArrayBackedEvent {
 
     @Shadow
-    @Final
-    private Class<?> componentType;
-
-    @Shadow
     private Object[] handlers;
 
     @Shadow
@@ -38,9 +34,10 @@ public abstract class MixinArrayBackedEvent {
 
     @Inject(method = "update()V", at = @At("TAIL"))
     private void beacon$onUpdate(CallbackInfo ci) {
+        Class<?> componentType = this.handlers != null ? this.handlers.getClass().getComponentType() : null;
         FabricEventService.onArrayBackedEventUpdated(
                 (Event<?>) (Object) this,
-                this.componentType,
+                componentType,
                 this.handlers,
                 this.sortedPhases,
                 this.phases
@@ -53,9 +50,10 @@ public abstract class MixinArrayBackedEvent {
             require = 0
     )
     private void beacon$onScheduleUpgrade(Object[] upgradeHandlers, @Coerce Object factory, CallbackInfo ci) {
+        Class<?> componentType = this.handlers != null ? this.handlers.getClass().getComponentType() : null;
         FabricEventService.onArrayBackedEventUpdated(
                 (Event<?>) (Object) this,
-                this.componentType,
+                componentType,
                 this.handlers,
                 this.sortedPhases,
                 this.phases

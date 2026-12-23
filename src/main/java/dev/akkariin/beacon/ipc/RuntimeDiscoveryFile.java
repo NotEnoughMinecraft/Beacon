@@ -3,6 +3,7 @@ package dev.akkariin.beacon.ipc;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 
 import java.io.IOException;
@@ -52,7 +53,8 @@ public final class RuntimeDiscoveryFile {
         obj.addProperty("token", config.getToken());
         obj.addProperty("authEnabled", config.isAuthEnabled());
         obj.addProperty("modVersion", modVersion != null ? modVersion : "1.0.0");
-        obj.addProperty("minecraftVersion", minecraftVersion != null ? minecraftVersion : "26.4");
+        obj.addProperty("minecraftVersion",
+                minecraftVersion != null ? minecraftVersion : BeaconCompat.resolveRuntimeMinecraftVersion());
         obj.addProperty("startedAtMs", startedAtMs);
 
         String content = GSON.toJson(obj) + "\n";

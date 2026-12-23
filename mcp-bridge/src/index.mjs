@@ -53,7 +53,7 @@ export function parseCliArgs(argv) {
 function printHelp() {
   process.stderr.write(
     [
-      "beacon-mcp — MCP stdio bridge for the Beacon Minecraft 26.4 Fabric mod",
+      "beacon-mcp — MCP stdio bridge for the Beacon Minecraft 26.1-26.4 Fabric mod",
       "",
       "Options:",
       "  --url <url>              IPC base URL (overrides BEACON_IPC_URL)",

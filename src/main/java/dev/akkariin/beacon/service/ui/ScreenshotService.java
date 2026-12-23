@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.Window;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
@@ -103,14 +104,14 @@ public final class ScreenshotService {
         }
 
         try {
-            if (client == null || client.gameRenderer == null) {
+            if (client == null) {
                 req.future().completeExceptionally(new RpcException(
                         RpcErrorCode.EXECUTION_ERROR,
-                        "GameRenderer is not available"
+                        "Minecraft client is not available"
                 ));
                 return;
             }
-            RenderTarget target = client.gameRenderer.mainRenderTarget();
+            RenderTarget target = BeaconCompat.get().getMainRenderTarget(client);
             if (target == null) {
                 req.future().completeExceptionally(new RpcException(
                         RpcErrorCode.EXECUTION_ERROR,
@@ -123,7 +124,7 @@ public final class ScreenshotService {
             int guiScaledWidth = window != null ? window.getGuiScaledWidth() : 0;
             int guiScaledHeight = window != null ? window.getGuiScaledHeight() : 0;
             int guiScale = window != null ? window.getGuiScale() : 1;
-            Screen currentScreen = client.gui != null ? client.gui.screen() : null;
+            Screen currentScreen = BeaconCompat.get().getScreen(client);
             String screenClass = currentScreen != null ? currentScreen.getClass().getName() : null;
 
             Screenshot.takeScreenshot(target, image -> handleCapturedImage(

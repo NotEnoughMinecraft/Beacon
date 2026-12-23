@@ -1,10 +1,10 @@
 package dev.akkariin.beacon.service.ui;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.safety.SafetyController;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingContext;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
@@ -21,7 +21,7 @@ public final class BeaconKeyMappings {
     );
     public static final KeyMapping ABORT_AI = new KeyMapping(
             ABORT_KEY_NAME,
-            InputConstants.Type.KEYBOARD,
+            BeaconCompat.get().keyboardInputType(),
             InputConstants.KEY_F8,
             CATEGORY
     );
@@ -35,7 +35,7 @@ public final class BeaconKeyMappings {
         if (registered) {
             return;
         }
-        KeyMappingHelper.registerKeyMapping(ABORT_AI, KeyMappingContext.ALL);
+        BeaconCompat.get().registerAbortKeyMapping(ABORT_AI);
         registered = true;
     }
 
@@ -67,6 +67,11 @@ public final class BeaconKeyMappings {
 
     public static String getAbortKeyLabel() {
         try {
+            // Avoid querying GLFW key names before Window/backend initialization (MC 26.1-26.2 poisons GLFW error state).
+            Minecraft client = Minecraft.getInstance();
+            if (client == null || client.getWindow() == null) {
+                return "F8";
+            }
             String label = ABORT_AI.getTranslatedKeyMessage().getString();
             if (label != null && !label.isBlank()) {
                 return label;

@@ -9,16 +9,14 @@
     "fabric.MixinArrayBackedEvent"
   ],
   "client": [
-    "input.MixinKeyboard",
-    "input.MixinMouse",
-    "render.MixinGameRenderer",
-    "render.MixinGui",
     "render.ScreenAccessor",
-    "render.AbstractContainerScreenAccessor",
     "render.EditBoxAccessor",
     "render.MouseHandlerAccessor",
     "network.ConnectScreenAccessor",
-    "network.MixinClientPacketListener"
+    "network.MixinClientPacketListener",
+    "compat.MixinGameRenderer",
+    "compat.MixinGui",
+    "compat.AbstractContainerScreenAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

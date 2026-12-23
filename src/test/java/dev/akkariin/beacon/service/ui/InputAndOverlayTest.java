@@ -2,6 +2,7 @@ package dev.akkariin.beacon.service.ui;
 
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.InputConstants;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.RpcContext;
@@ -20,47 +21,68 @@ class InputAndOverlayTest {
 
     @Test
     void resolvesKeyNamesAndAliasesToSdl3Scancodes() {
-        InputService.ResolvedKey w = InputService.resolveKey("W", "name");
+        InputService.ResolvedKey w = InputService.resolveKey("W", "name", BeaconCompat.InputBackend.SDL3);
         assertEquals(26, w.scancode());
         assertEquals('w', w.keycode());
 
-        InputService.ResolvedKey keyW = InputService.resolveKey("key.keyboard.w", "name");
+        InputService.ResolvedKey keyW = InputService.resolveKey("key.keyboard.w", "name", BeaconCompat.InputBackend.SDL3);
         assertEquals(26, keyW.scancode());
 
-        InputService.ResolvedKey ret = InputService.resolveKey("ENTER", "name");
+        InputService.ResolvedKey ret = InputService.resolveKey("ENTER", "name", BeaconCompat.InputBackend.SDL3);
         assertEquals(40, ret.scancode());
         assertEquals(13, ret.keycode());
 
-        InputService.ResolvedKey esc = InputService.resolveKey("KEY_ESCAPE", "name");
+        InputService.ResolvedKey esc = InputService.resolveKey("KEY_ESCAPE", "name", BeaconCompat.InputBackend.SDL3);
         assertEquals(41, esc.scancode());
         assertEquals(27, esc.keycode());
 
-        InputService.ResolvedKey f8 = InputService.resolveKey("F8", "name");
+        InputService.ResolvedKey f8 = InputService.resolveKey("F8", "name", BeaconCompat.InputBackend.SDL3);
         assertEquals(65, f8.scancode());
 
-        InputService.ResolvedKey space = InputService.resolveKey("SPACE", "name");
+        InputService.ResolvedKey space = InputService.resolveKey("SPACE", "name", BeaconCompat.InputBackend.SDL3);
         assertEquals(44, space.scancode());
         assertEquals(32, space.keycode());
     }
 
     @Test
+    void resolvesKeyNamesAndAliasesToGlfwKeyCodes() {
+        InputService.ResolvedKey w = InputService.resolveKey("W", "name", BeaconCompat.InputBackend.GLFW);
+        assertEquals(87, w.scancode());
+
+        InputService.ResolvedKey ret = InputService.resolveKey("ENTER", "name", BeaconCompat.InputBackend.GLFW);
+        assertEquals(257, ret.scancode());
+
+        InputService.ResolvedKey esc = InputService.resolveKey("KEY_ESCAPE", "name", BeaconCompat.InputBackend.GLFW);
+        assertEquals(256, esc.scancode());
+
+        InputService.ResolvedKey f8 = InputService.resolveKey("F8", "name", BeaconCompat.InputBackend.GLFW);
+        assertEquals(297, f8.scancode());
+
+        InputService.ResolvedKey sdlToGlfw = InputService.resolveKey("26", "sdl_scancode", BeaconCompat.InputBackend.GLFW);
+        assertEquals(87, sdlToGlfw.scancode());
+
+        InputService.ResolvedKey glfwPassthrough = InputService.resolveKey("297", "glfw", BeaconCompat.InputBackend.GLFW);
+        assertEquals(297, glfwPassthrough.scancode());
+    }
+
+    @Test
     void resolvesSdlScancodeAndGlfwMappings() {
-        InputService.ResolvedKey sdl = InputService.resolveKey("26", "sdl_scancode");
+        InputService.ResolvedKey sdl = InputService.resolveKey("26", "sdl_scancode", BeaconCompat.InputBackend.SDL3);
         assertEquals(26, sdl.scancode());
         assertEquals('w', sdl.keycode());
 
         // GLFW_KEY_W = 87 -> SDL_SCANCODE_W = 26
-        InputService.ResolvedKey glfwW = InputService.resolveKey("87", "glfw");
+        InputService.ResolvedKey glfwW = InputService.resolveKey("87", "glfw", BeaconCompat.InputBackend.SDL3);
         assertEquals(26, glfwW.scancode());
         assertEquals('w', glfwW.keycode());
 
         // GLFW_KEY_ENTER = 257 -> SDL_SCANCODE_RETURN = 40
-        InputService.ResolvedKey glfwEnter = InputService.resolveKey("257", "glfw");
+        InputService.ResolvedKey glfwEnter = InputService.resolveKey("257", "glfw", BeaconCompat.InputBackend.SDL3);
         assertEquals(40, glfwEnter.scancode());
         assertEquals(13, glfwEnter.keycode());
 
         // GLFW_KEY_F8 = 297 -> SDL_SCANCODE_F8 = 65
-        InputService.ResolvedKey glfwF8 = InputService.resolveKey("297", "glfw");
+        InputService.ResolvedKey glfwF8 = InputService.resolveKey("297", "glfw", BeaconCompat.InputBackend.SDL3);
         assertEquals(65, glfwF8.scancode());
     }
 
@@ -176,21 +198,30 @@ class InputAndOverlayTest {
     }
 
     @Test
-    void mapsLogicalMouseButtonsToSdl3ButtonIds() {
+    void mapsLogicalMouseButtonsForGlfwAndSdl3() {
+        assertEquals(0, InputService.toGlfwMouseButton(0)); // left
+        assertEquals(1, InputService.toGlfwMouseButton(1)); // right
+        assertEquals(2, InputService.toGlfwMouseButton(2)); // middle
         assertEquals(1, InputService.toSdlMouseButton(0)); // left
         assertEquals(3, InputService.toSdlMouseButton(1)); // right
         assertEquals(2, InputService.toSdlMouseButton(2)); // middle
+        int expectedNativeLeft = BeaconCompat.get().inputBackend() == BeaconCompat.InputBackend.SDL3 ? 1 : 0;
+        assertEquals(expectedNativeLeft, InputService.toNativeMouseButton(0));
         assertEquals(RpcErrorCode.INVALID_PARAMS,
                 assertThrows(RpcException.class, () -> InputService.toSdlMouseButton(-1)).getCode());
         assertEquals(RpcErrorCode.INVALID_PARAMS,
                 assertThrows(RpcException.class, () -> InputService.toSdlMouseButton(3)).getCode());
+        assertEquals(RpcErrorCode.INVALID_PARAMS,
+                assertThrows(RpcException.class, () -> InputService.toGlfwMouseButton(-1)).getCode());
     }
 
     @Test
     void matchesProtectedAbortKeyEventForDefaultF8() {
         assertTrue(BeaconKeyMappings.isProtectedMapping(BeaconKeyMappings.ABORT_AI));
-        assertTrue(BeaconKeyMappings.matchesAbortKey(new KeyEvent(InputConstants.KEY_F8, 0, 0, false)));
-        assertFalse(BeaconKeyMappings.matchesAbortKey(new KeyEvent(InputConstants.KEY_W, 0, 0, false)));
-        assertFalse(BeaconKeyMappings.matchesAbortMouse(new MouseButtonInfo(0, 0)));
+        assertTrue(BeaconKeyMappings.matchesAbortKey(
+                BeaconCompat.get().createKeyEvent(InputConstants.KEY_F8, 0, 0, false)));
+        assertFalse(BeaconKeyMappings.matchesAbortKey(
+                BeaconCompat.get().createKeyEvent(InputConstants.KEY_W, 0, 0, false)));
+        assertFalse(BeaconKeyMappings.matchesAbortMouse(new MouseButtonInfo(99, 0)));
     }
 }

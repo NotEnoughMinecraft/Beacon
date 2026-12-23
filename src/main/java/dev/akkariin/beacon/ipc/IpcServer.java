@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 
 import java.io.IOException;
@@ -56,7 +57,7 @@ public final class IpcServer implements AutoCloseable {
             ClientThreadExecutor clientExecutor,
             Path configDir
     ) {
-        this(config, dispatcher, clientExecutor, configDir, "1.0.0", "26.4");
+        this(config, dispatcher, clientExecutor, configDir, "1.0.0", BeaconCompat.resolveRuntimeMinecraftVersion());
     }
 
     public IpcServer(
@@ -72,7 +73,7 @@ public final class IpcServer implements AutoCloseable {
         this.clientExecutor = Objects.requireNonNull(clientExecutor, "clientExecutor");
         this.discoveryFile = configDir != null ? new RuntimeDiscoveryFile(configDir) : null;
         this.modVersion = modVersion != null ? modVersion : "1.0.0";
-        this.minecraftVersion = minecraftVersion != null ? minecraftVersion : "26.4";
+        this.minecraftVersion = minecraftVersion != null ? minecraftVersion : BeaconCompat.resolveRuntimeMinecraftVersion();
         this.startedAtMs = System.currentTimeMillis();
         this.dispatcher.setHealthSupplier(this::buildHealthJson);
     }

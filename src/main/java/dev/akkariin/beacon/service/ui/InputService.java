@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
@@ -26,9 +27,10 @@ import java.util.concurrent.CompletableFuture;
 /**
  * R2 computer-use mouse and keyboard input service ({@code beacon/input/mouse} and {@code beacon/input/keyboard}).
  *
- * <p>Uses MC 26.4 SDL3 scancodes, wraps dispatches in {@link SyntheticInputContext}, and schedules
- * multi-step drags and timed key/mouse holds asynchronously on {@link ClientThreadExecutor#scheduler()}
- * without ever sleeping on the Minecraft client thread.</p>
+ * <p>Adapts cleanly between GLFW key/mouse codes (MC 26.1-26.2) and SDL3 scancodes/buttons
+ * (MC 26.3-26.4), wraps dispatches in {@link SyntheticInputContext}, and schedules multi-step drags
+ * and timed key/mouse holds asynchronously on {@link ClientThreadExecutor#scheduler()} without ever
+ * sleeping on the Minecraft client thread.</p>
  */
 public final class InputService {
 
@@ -107,7 +109,7 @@ public final class InputService {
                     moveMouse(client, coords.x(), coords.y(), false, button, modifiers);
                 }
                 try (var ignored = SyntheticInputContext.enter()) {
-                    client.mouseHandler.onScroll(client.getWindow().handle(), scrollX, scrollY);
+                    BeaconCompat.get().dispatchMouseScroll(client.mouseHandler, client.getWindow().handle(), scrollX, scrollY);
                 }
                 JsonObject res = mouseResponse(action, coordMode, coords.x(), coords.y(), button, 0);
                 res.addProperty("scrollX", scrollX);
@@ -206,7 +208,8 @@ public final class InputService {
             return executor.supplyAsync(() -> {
                 long handle = client.getWindow().handle();
                 try (var ignored = SyntheticInputContext.enter()) {
-                    text.codePoints().forEach(cp -> client.keyboardHandler.charTyped(handle, new CharacterEvent(cp)));
+                    text.codePoints().forEach(cp ->
+                            BeaconCompat.get().dispatchCharTyped(client.keyboardHandler, handle, new CharacterEvent(cp)));
                 }
                 JsonObject res = new JsonObject();
                 res.addProperty("action", "type_text");
@@ -271,9 +274,9 @@ public final class InputService {
         acc.beacon$setIgnoreFirstMove(false);
 
         try (var ignored = SyntheticInputContext.enter()) {
-            mh.onMove(handle, windowX, windowY, dx, dy);
+            BeaconCompat.get().dispatchMouseMove(mh, handle, windowX, windowY, dx, dy);
             if (!client.isWindowActive()) {
-                Screen screen = client.gui != null ? client.gui.screen() : null;
+                Screen screen = BeaconCompat.get().getScreen(client);
                 if (screen != null) {
                     double scaledX = MouseHandler.getScaledXPos(window, windowX);
                     double scaledY = MouseHandler.getScaledYPos(window, windowY);
@@ -282,7 +285,7 @@ public final class InputService {
                         double scaledDx = MouseHandler.getScaledXPos(window, dx);
                         double scaledDy = MouseHandler.getScaledYPos(window, dy);
                         screen.mouseDragged(
-                                new MouseButtonEvent(scaledX, scaledY, new MouseButtonInfo(toSdlMouseButton(button), modifiers)),
+                                new MouseButtonEvent(scaledX, scaledY, new MouseButtonInfo(toNativeMouseButton(button), modifiers)),
                                 scaledDx,
                                 scaledDy
                         );
@@ -300,15 +303,33 @@ public final class InputService {
     private static void dispatchMouseButton(Minecraft client, int button, int modifiers, int action) {
         long handle = client.getWindow().handle();
         MouseHandler mh = client.mouseHandler;
-        MouseButtonInfo info = new MouseButtonInfo(toSdlMouseButton(button), modifiers);
+        MouseButtonInfo info = new MouseButtonInfo(toNativeMouseButton(button), modifiers);
         try (var ignored = SyntheticInputContext.enter()) {
-            mh.onButton(handle, info, action);
+            BeaconCompat.get().dispatchMouseButton(mh, handle, info, action);
         }
     }
 
     /**
-     * Maps Beacon's logical mouse button index (0=left, 1=right, 2=middle) to Minecraft 26.4 SDL3
-     * mouse button IDs (1=left, 2=middle, 3=right).
+     * Maps Beacon's logical mouse button index (0=left, 1=right, 2=middle) to the running MC version's
+     * native button ID (GLFW: 0/1/2 on 26.1-26.2; SDL3: 1/3/2 on 26.3-26.4).
+     */
+    public static int toNativeMouseButton(int button) {
+        return BeaconCompat.get().toNativeMouseButton(button);
+    }
+
+    /**
+     * Maps Beacon's logical mouse button index (0=left, 1=right, 2=middle) to GLFW mouse button IDs.
+     */
+    public static int toGlfwMouseButton(int button) {
+        if (button < 0 || button > 2) {
+            throw new RpcException(RpcErrorCode.INVALID_PARAMS, "button must be between 0 and 2");
+        }
+        return button;
+    }
+
+    /**
+     * Maps Beacon's logical mouse button index (0=left, 1=right, 2=middle) to SDL3 mouse button IDs
+     * (1=left, 2=middle, 3=right).
      */
     public static int toSdlMouseButton(int button) {
         return switch (button) {
@@ -327,9 +348,9 @@ public final class InputService {
             boolean repeat
     ) {
         long handle = client.getWindow().handle();
-        KeyEvent event = new KeyEvent(resolved.scancode(), resolved.keycode(), modifiers, repeat);
+        KeyEvent event = BeaconCompat.get().createKeyEvent(resolved.scancode(), resolved.keycode(), modifiers, repeat);
         try (var ignored = SyntheticInputContext.enter()) {
-            client.keyboardHandler.keyPress(handle, action, event);
+            BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, handle, action, event);
         }
     }
 
@@ -399,6 +420,10 @@ public final class InputService {
     }
 
     public static ResolvedKey resolveKey(String rawKey, String keyEncoding) {
+        return resolveKey(rawKey, keyEncoding, BeaconCompat.get().inputBackend());
+    }
+
+    public static ResolvedKey resolveKey(String rawKey, String keyEncoding, BeaconCompat.InputBackend backend) {
         if (rawKey == null || rawKey.isBlank()) {
             throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Parameter 'key' must not be blank");
         }
@@ -416,17 +441,33 @@ public final class InputService {
                             "SDL scancode must be non-negative: " + scancode
                     );
                 }
+                if (backend == BeaconCompat.InputBackend.GLFW) {
+                    Integer glfwCode = SDL_TO_GLFW.get(scancode);
+                    if (glfwCode == null) {
+                        throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Unsupported SDL scancode for GLFW backend: " + scancode);
+                    }
+                    yield new ResolvedKey(glfwCode, 0, "sdl:" + scancode);
+                }
                 yield new ResolvedKey(scancode, sdlScancodeToKeycode(scancode), "sdl:" + scancode);
             }
             case "glfw" -> {
                 int glfwCode = parseIntStrict(trimmed, "glfw");
+                if (glfwCode < 0) {
+                    throw new RpcException(RpcErrorCode.INVALID_PARAMS, "GLFW key code must be non-negative: " + glfwCode);
+                }
+                if (backend == BeaconCompat.InputBackend.GLFW) {
+                    if (!GLFW_TO_SDL.containsKey(glfwCode)) {
+                        throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Unsupported GLFW key code: " + glfwCode);
+                    }
+                    yield new ResolvedKey(glfwCode, 0, "glfw:" + glfwCode);
+                }
                 Integer scancode = GLFW_TO_SDL.get(glfwCode);
                 if (scancode == null) {
                     throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Unsupported GLFW key code: " + glfwCode);
                 }
                 yield new ResolvedKey(scancode, sdlScancodeToKeycode(scancode), "glfw:" + glfwCode);
             }
-            case "name" -> resolveKeyByName(trimmed);
+            case "name" -> resolveKeyByName(trimmed, backend);
             default -> throw new RpcException(
                     RpcErrorCode.INVALID_PARAMS,
                     "Unsupported keyEncoding '" + keyEncoding + "'; expected name, sdl_scancode, or glfw"
@@ -434,7 +475,7 @@ public final class InputService {
         };
     }
 
-    private static ResolvedKey resolveKeyByName(String trimmed) {
+    private static ResolvedKey resolveKeyByName(String trimmed, BeaconCompat.InputBackend backend) {
         String upper = trimmed.toUpperCase(Locale.ROOT);
         if (upper.startsWith("KEY_")) {
             upper = upper.substring(4);
@@ -444,15 +485,26 @@ public final class InputService {
         String normalizedAlias = upper.replace('.', '_').replace('-', '_');
         Integer scancode = NAME_TO_SDL.get(normalizedAlias);
         if (scancode != null) {
-            return new ResolvedKey(scancode, sdlScancodeToKeycode(scancode), "key.keyboard." + normalizedAlias.toLowerCase(Locale.ROOT));
+            String canonical = "key.keyboard." + normalizedAlias.toLowerCase(Locale.ROOT);
+            if (backend == BeaconCompat.InputBackend.GLFW) {
+                Integer glfwCode = SDL_TO_GLFW.get(scancode);
+                if (glfwCode != null) {
+                    return new ResolvedKey(glfwCode, 0, canonical);
+                }
+            } else {
+                return new ResolvedKey(scancode, sdlScancodeToKeycode(scancode), canonical);
+            }
         }
 
         // Fall back to InputConstants.getKey for full MC translation keys like "key.keyboard.semicolon"
         try {
             InputConstants.Key mcKey = InputConstants.getKey(trimmed.toLowerCase(Locale.ROOT));
             if (mcKey != null && mcKey != InputConstants.UNKNOWN) {
-                int sc = mcKey.getValue();
-                return new ResolvedKey(sc, sdlScancodeToKeycode(sc), mcKey.getName());
+                int code = mcKey.getValue();
+                if (backend == BeaconCompat.InputBackend.GLFW) {
+                    return new ResolvedKey(code, 0, mcKey.getName());
+                }
+                return new ResolvedKey(code, sdlScancodeToKeycode(code), mcKey.getName());
             }
         } catch (IllegalArgumentException ignored) {
         }
@@ -490,13 +542,18 @@ public final class InputService {
             int button,
             int holdMs
     ) {
+        BeaconCompat.InputBackend backend = BeaconCompat.get().inputBackend();
         JsonObject res = new JsonObject();
         res.addProperty("action", action);
         res.addProperty("coordMode", coordMode);
         res.addProperty("windowX", windowX);
         res.addProperty("windowY", windowY);
         res.addProperty("button", button);
-        res.addProperty("sdlButton", toSdlMouseButton(button));
+        res.addProperty("inputBackend", backend.name().toLowerCase(Locale.ROOT));
+        res.addProperty("nativeButton", toNativeMouseButton(button));
+        if (backend == BeaconCompat.InputBackend.SDL3) {
+            res.addProperty("sdlButton", toSdlMouseButton(button));
+        }
         res.addProperty("holdMs", holdMs);
         return res;
     }
@@ -517,10 +574,11 @@ public final class InputService {
         return res;
     }
 
-    // Pure MC 26.4 SDL3 scancode tables (kept standalone from GL/SDL runtime initialization)
+    // Pure SDL3 <-> GLFW key tables (kept standalone from GL/SDL runtime initialization)
     private static final Map<String, Integer> NAME_TO_SDL = new HashMap<>();
     private static final Map<Integer, Integer> SDL_SCANCODE_TO_KEYCODE = new HashMap<>();
     private static final Map<Integer, Integer> GLFW_TO_SDL = new HashMap<>();
+    private static final Map<Integer, Integer> SDL_TO_GLFW = new HashMap<>();
 
     static {
         // Letters A..Z -> SDL scancodes 4..29, keycodes 'a'..'z' (97..122)
@@ -697,6 +755,7 @@ public final class InputService {
 
     private static void regGlfw(int glfwCode, int sdlScancode) {
         GLFW_TO_SDL.put(glfwCode, sdlScancode);
+        SDL_TO_GLFW.putIfAbsent(sdlScancode, glfwCode);
     }
 
     private static int sdlScancodeToKeycode(int scancode) {

@@ -373,7 +373,7 @@ function buildToolDefinitions() {
             minimum: 0,
             maximum: 2,
             default: 0,
-            description: "Mouse button index: 0=left, 1=right, 2=middle (mapped to MC 26.4 SDL3 IDs 1/3/2)."
+            description: "Mouse button index: 0=left, 1=right, 2=middle (auto-mapped to GLFW 0/1/2 on MC 26.1-26.2 or SDL3 1/3/2 on MC 26.3-26.4)."
           },
           modifiers: { type: "integer", default: 0 },
           holdMs: { type: "integer", minimum: 0, maximum: 2000, default: 40 },

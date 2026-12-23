@@ -1,9 +1,9 @@
 package dev.akkariin.beacon.mixin.network;
 
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.service.debug.ChatService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundDisguisedChatPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerChatPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
@@ -32,9 +32,7 @@ public abstract class MixinClientPacketListener {
         if (packet == null || !Minecraft.getInstance().isSameThread()) {
             return;
         }
-        String text = packet.unsignedContent()
-                .map(Component::getString)
-                .orElseGet(() -> packet.body() != null ? packet.body().content() : "");
+        String text = BeaconCompat.get().extractPlayerChatText(packet);
         String sender = packet.chatType() != null && packet.chatType().name() != null
                 ? packet.chatType().name().getString()
                 : (packet.sender() != null ? packet.sender().toString() : null);

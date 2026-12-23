@@ -2,6 +2,7 @@ package dev.akkariin.beacon.client;
 
 import dev.akkariin.beacon.BeaconMod;
 import dev.akkariin.beacon.command.BeaconCommands;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.IpcServer;
@@ -192,7 +193,7 @@ public final class BeaconClient implements ClientModInitializer {
     private static IpcServer.HealthSnapshot readHealthSnapshot(Minecraft minecraft) {
         try {
             boolean inWorld = minecraft.player != null && minecraft.level != null;
-            Screen screen = minecraft.gui != null ? minecraft.gui.screen() : null;
+            Screen screen = BeaconCompat.get().getScreen(minecraft);
             String screenClass = screen != null ? screen.getClass().getName() : null;
             return new IpcServer.HealthSnapshot(inWorld, screenClass);
         } catch (Throwable ignored) {

@@ -3,7 +3,7 @@
   "id": "beacon",
   "version": "${version}",
   "name": "Beacon",
-  "description": "Minecraft 26.4 Fabric MCP Bridge & Automation/Inspection Mod for AI exploration and testing.",
+  "description": "Minecraft 26.1-26.4 Fabric MCP Bridge & Automation/Inspection Mod for AI exploration and testing.",
   "authors": [
     "Akkariin"
   ],
@@ -19,13 +19,14 @@
     ]
   },
   "mixins": [
-    "beacon.mixins.json"
+    "beacon.mixins.json",
+    "beacon.compat.mixins.json"
   ],
   "accessWidener": "beacon.accesswidener",
   "depends": {
     "fabricloader": ">=${loader_version}",
     "fabric-api": "*",
-    "minecraft": "~${minecraft_version}",
+    "minecraft": "${minecraft_dependency}",
     "java": ">=25"
   },
   "suggests": {

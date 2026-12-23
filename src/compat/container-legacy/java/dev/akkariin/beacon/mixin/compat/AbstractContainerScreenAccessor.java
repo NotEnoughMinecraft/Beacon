@@ -1,16 +1,16 @@
-package dev.akkariin.beacon.mixin.render;
+package dev.akkariin.beacon.mixin.compat;
 
-import net.minecraft.client.gui.components.inventory.SlotGroup;
-import net.minecraft.client.gui.components.inventory.SlotWidget;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.Slot;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.gen.Invoker;
 
-import java.util.List;
-
+/**
+ * Container screen accessor for Minecraft 26.1-26.3 ({@link Slot}-based {@code slotClicked}).
+ */
 @Mixin(AbstractContainerScreen.class)
 public interface AbstractContainerScreenAccessor {
 
@@ -29,9 +29,6 @@ public interface AbstractContainerScreenAccessor {
     @Accessor("imageHeight")
     int beacon$getImageHeight();
 
-    @Accessor("slotGroups")
-    List<SlotGroup> beacon$getSlotGroups();
-
     @Invoker("slotClicked")
-    void beacon$invokeSlotClicked(SlotWidget slotWidget, int slotId, int button, ContainerInput inputType);
+    void beacon$invokeSlotClicked(Slot slot, int slotId, int button, ContainerInput inputType);
 }

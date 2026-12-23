@@ -2,6 +2,7 @@ package dev.akkariin.beacon.integration;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.BeaconMod;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.RpcDispatcher;
@@ -99,7 +100,7 @@ class SoftIntegrationTest {
         assertTrue(viaVersionsResp.ok());
         JsonObject viaJson = viaVersionsResp.result().getAsJsonObject();
         assertFalse(viaJson.get("available").getAsBoolean());
-        assertEquals("26.4", viaJson.get("nativeVersion").getAsString());
+        assertEquals(BeaconMod.MINECRAFT_VERSION, viaJson.get("nativeVersion").getAsString());
         assertEquals(0, viaJson.getAsJsonArray("versions").size());
 
         JsonObject setVerParams = new JsonObject();

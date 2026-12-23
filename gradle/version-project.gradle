@@ -1,0 +1,147 @@
+apply plugin: 'net.fabricmc.fabric-loom'
+apply plugin: 'maven-publish'
+
+def mcVersion = (project.findProperty('override_minecraft_version') ?: project.minecraft_version).toString()
+def mcTag = project.minecraft_tag.toString()
+def mcDependency = project.minecraft_dependency.toString()
+def fabricVersion = (project.findProperty('override_fabric_version') ?: project.fabric_version).toString()
+def loaderVersion = rootProject.property('loader_version').toString()
+def minLoaderVersion = project.min_loader_version.toString()
+def modVersion = rootProject.property('mod_version').toString()
+
+def inputCompat = project.input_compat.toString()
+def guiCompat = project.gui_compat.toString()
+def containerCompat = project.container_compat.toString()
+
+version = "${modVersion}+mc${mcTag}"
+group = rootProject.property('maven_group').toString()
+
+base {
+    archivesName = rootProject.property('archives_base_name').toString()
+}
+
+repositories {
+    mavenCentral()
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = [
+                file('src/main/java'),
+                rootProject.file('src/main/java'),
+                rootProject.file("src/compat/${inputCompat}/java"),
+                rootProject.file("src/compat/${guiCompat}/java"),
+                rootProject.file("src/compat/${containerCompat}/java")
+            ]
+        }
+        resources {
+            srcDirs = [
+                file('src/main/resources'),
+                rootProject.file('src/main/resources'),
+                rootProject.file("src/compat/${inputCompat}/resources")
+            ]
+        }
+    }
+    test {
+        java {
+            srcDirs = [
+                file('src/test/java'),
+                rootProject.file('src/test/java')
+            ]
+        }
+        resources {
+            srcDirs = [
+                file('src/test/resources'),
+                rootProject.file('src/test/resources')
+            ]
+        }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mcVersion}"
+
+    implementation "net.fabricmc:fabric-loader:${loaderVersion}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabricVersion}"
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    workingDir = layout.buildDirectory.dir("test-work").get().asFile
+    doFirst {
+        workingDir.mkdirs()
+    }
+}
+
+processResources {
+    inputs.property "version", project.version
+    inputs.property "minecraft_dependency", mcDependency
+    inputs.property "loader_version", minLoaderVersion
+    filteringCharset = "UTF-8"
+
+    filesMatching("fabric.mod.json") {
+        expand "version": project.version,
+                "minecraft_dependency": mcDependency,
+                "loader_version": minLoaderVersion
+    }
+}
+
+def targetJavaVersion = 25
+tasks.withType(JavaCompile).configureEach {
+    it.options.encoding = "UTF-8"
+    it.options.release.set(targetJavaVersion)
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+    }
+    withSourcesJar()
+}
+
+jar {
+    manifest {
+        attributes(
+            'Premain-Class': 'dev.akkariin.beacon.agent.BeaconAgent',
+            'Agent-Class': 'dev.akkariin.beacon.agent.BeaconAgent',
+            'Can-Redefine-Classes': 'true',
+            'Can-Retransform-Classes': 'true'
+        )
+    }
+}
+
+loom {
+    accessWidenerPath = rootProject.file("src/main/resources/beacon.accesswidener")
+
+    runs {
+        client {
+            vmArg "-Dmax.bg.threads=1"
+            programArgs("--username", "BeaconDev")
+            runDir "${rootProject.projectDir}/run-${mcTag}"
+        }
+        autoTestClient {
+            client()
+            name "Auto Test Singleplayer Client (${mcVersion})"
+            vmArg "-Dbeacon.auto_test=true"
+            vmArg "-Dbeacon.auto_test.exit=true"
+            vmArg "-Dmax.bg.threads=1"
+            programArgs("--username", "BeaconAutoTest")
+            runDir "${rootProject.projectDir}/run-test-${mcTag}"
+        }
+    }
+}
+
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            artifactId = "${base.archivesName.get()}-mc${mcTag}"
+            from components.java
+        }
+    }
+    repositories {
+    }
+}

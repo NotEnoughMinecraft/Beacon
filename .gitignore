@@ -27,7 +27,9 @@ bin/
 
 ### Runtime & MCP ###
 run/
+run-*/
 run-test/
+run-test-*/
 beacon-logs/
 beacon-logs-test/
 beacon-bytecode/

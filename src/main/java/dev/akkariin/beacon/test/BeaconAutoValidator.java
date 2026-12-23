@@ -9,6 +9,7 @@ import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.akkariin.beacon.agent.BeaconAgent;
 import dev.akkariin.beacon.client.BeaconClient;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.ipc.IpcServer;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
@@ -30,7 +31,6 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.levelgen.WorldOptions;
-import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,7 +56,7 @@ import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
- * Automated end-to-end validator for Beacon against a live Minecraft 26.4 client &amp; IPC server.
+ * Automated end-to-end validator for Beacon against a live Minecraft 26.1-26.4 client &amp; IPC server.
  *
  * <p>When {@code -Dbeacon.auto_test=true} is enabled, automatically creates/opens an ephemeral
  * singleplayer test world from {@link TitleScreen}, exercises R1–R5 RPC endpoints over HTTP/1.1
@@ -98,8 +98,8 @@ public final class BeaconAutoValidator {
             }
             if (client.level == null) {
                 IN_WORLD_TICKS.set(0);
-                if (!WORLD_LAUNCH_TRIGGERED.get() && client.gui != null && client.gui.overlay() == null) {
-                    Screen screen = client.gui.screen();
+                if (!WORLD_LAUNCH_TRIGGERED.get() && BeaconCompat.get().getOverlay(client) == null) {
+                    Screen screen = BeaconCompat.get().getScreen(client);
                     if (screen instanceof AccessibilityOnboardingScreen onboarding) {
                         LOGGER.info("[Beacon AutoTest] Dismissing AccessibilityOnboardingScreen...");
                         onboarding.onClose();
@@ -197,8 +197,8 @@ public final class BeaconAutoValidator {
                     TEST_WORLD_ID,
                     settings,
                     options,
-                    WorldPresets::createTestWorldDimensions,
-                    client.gui != null ? client.gui.screen() : null
+                    BeaconCompat.get()::createAutoTestWorldDimensions,
+                    BeaconCompat.get().getScreen(client)
             );
         } catch (Throwable t) {
             LOGGER.error("[Beacon AutoTest] Failed to launch ephemeral test world", t);
@@ -321,7 +321,7 @@ public final class BeaconAutoValidator {
         });
 
         runCheck("R2 beacon/screen/inspect & beacon/screen/action (PauseScreen)", passed, failed, () -> {
-            runOnClientAndWait(client, () -> client.gui.setScreen(new PauseScreen(true)));
+            runOnClientAndWait(client, () -> BeaconCompat.get().setScreen(client, new PauseScreen(true)));
             try {
                 JsonObject inspect = callSuccess(http, baseUrl, token, seq, "beacon/screen/inspect", null);
                 assertTrue(inspect.get("active").getAsBoolean(), "expected PauseScreen active");
@@ -335,8 +335,8 @@ public final class BeaconAutoValidator {
                 assertTrue(closeRes.get("closed").getAsBoolean(), "expected screen closed");
             } finally {
                 runOnClientAndWait(client, () -> {
-                    if (client.gui != null && client.gui.screen() != null) {
-                        client.gui.setScreen(null);
+                    if (BeaconCompat.get().getScreen(client) != null) {
+                        BeaconCompat.get().setScreen(client, null);
                     }
                 });
             }
@@ -589,8 +589,8 @@ public final class BeaconAutoValidator {
         runCheck("R5 live Mixin input interception & F8 abort hotkey (in-world + PauseScreen)", passed, failed, () -> {
             safety.clearAbort();
             runOnClientAndWait(client, () -> {
-                if (client.gui != null && client.gui.screen() != null) {
-                    client.gui.setScreen(null);
+                if (BeaconCompat.get().getScreen(client) != null) {
+                    BeaconCompat.get().setScreen(client, null);
                 }
             });
 
@@ -604,27 +604,27 @@ public final class BeaconAutoValidator {
 
             try {
                 // Non-synthetic KEY_ESCAPE & KEY_E & MouseButton must be cancelled by MixinKeyboard / MixinMouse
+                InputService.ResolvedKey escKey = InputService.resolveKey("KEY_ESCAPE", "name");
+                InputService.ResolvedKey invKey = InputService.resolveKey("KEY_E", "name");
+                InputService.ResolvedKey f8Key = InputService.resolveKey("KEY_F8", "name");
+                KeyEvent escEvent = BeaconCompat.get().createKeyEvent(escKey.scancode(), escKey.keycode(), 0, false);
+                KeyEvent invEvent = BeaconCompat.get().createKeyEvent(invKey.scancode(), invKey.keycode(), 0, false);
+                KeyEvent f8Event = BeaconCompat.get().createKeyEvent(f8Key.scancode(), f8Key.keycode(), 0, false);
+
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
-                    client.keyboardHandler.keyPress(
+                    BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, escEvent);
+                    BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, invEvent);
+                    BeaconCompat.get().dispatchMouseButton(
+                            client.mouseHandler,
                             windowHandle,
-                            InputConstants.PRESS,
-                            new KeyEvent(InputConstants.KEY_ESCAPE, 27, 0, false)
-                    );
-                    client.keyboardHandler.keyPress(
-                            windowHandle,
-                            InputConstants.PRESS,
-                            new KeyEvent(InputConstants.KEY_E, InputConstants.KEYCODE_E, 0, false)
-                    );
-                    client.mouseHandler.onButton(
-                            windowHandle,
-                            new MouseButtonInfo(InputService.toSdlMouseButton(0), 0),
+                            new MouseButtonInfo(InputService.toNativeMouseButton(0), 0),
                             InputConstants.PRESS
                     );
                 });
 
                 runOnClientAndWait(client, () -> {
-                    assertTrue(client.gui.screen() == null,
+                    assertTrue(BeaconCompat.get().getScreen(client) == null,
                             "expected non-synthetic KEY_ESCAPE/KEY_E cancelled while inputBlocked=true");
                     assertTrue(!client.options.keyAttack.isDown(),
                             "expected non-synthetic mouse press cancelled while inputBlocked=true");
@@ -633,11 +633,7 @@ public final class BeaconAutoValidator {
                 // Non-synthetic F8 in-world must abort active session and set ABORTED
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
-                    client.keyboardHandler.keyPress(
-                            windowHandle,
-                            InputConstants.PRESS,
-                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
-                    );
+                    BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, f8Event);
                 });
                 assertTrue(safety.isAborted(), "expected non-synthetic F8 in-world to trigger ABORTED");
                 assertTrue(!safety.isInputBlocked(), "expected inputBlocked=false once aborted");
@@ -645,35 +641,23 @@ public final class BeaconAutoValidator {
                 // Non-synthetic F8 again in-world must clear ABORTED
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
-                    client.keyboardHandler.keyPress(
-                            windowHandle,
-                            InputConstants.PRESS,
-                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
-                    );
+                    BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, f8Event);
                 });
                 assertTrue(!safety.isAborted(), "expected second non-synthetic F8 in-world to clear ABORTED");
 
                 // Open PauseScreen and verify non-synthetic F8 triggers ABORTED & unlocks even on open Screen
-                runOnClientAndWait(client, () -> client.gui.setScreen(new PauseScreen(true)));
+                runOnClientAndWait(client, () -> BeaconCompat.get().setScreen(client, new PauseScreen(true)));
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
-                    client.keyboardHandler.keyPress(
-                            windowHandle,
-                            InputConstants.PRESS,
-                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
-                    );
+                    BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, f8Event);
                 });
                 assertTrue(safety.isAborted(), "expected non-synthetic F8 on PauseScreen to trigger ABORTED");
-                runOnClientAndWait(client, () -> assertTrue(client.gui.screen() instanceof PauseScreen,
+                runOnClientAndWait(client, () -> assertTrue(BeaconCompat.get().getScreen(client) instanceof PauseScreen,
                         "expected PauseScreen to remain open after F8 intercept"));
 
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
-                    client.keyboardHandler.keyPress(
-                            windowHandle,
-                            InputConstants.PRESS,
-                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
-                    );
+                    BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, f8Event);
                 });
                 assertTrue(!safety.isAborted(), "expected second non-synthetic F8 on PauseScreen to clear ABORTED");
             } finally {
@@ -682,8 +666,8 @@ public final class BeaconAutoValidator {
                     safety.endSession(sessionId);
                 }
                 runOnClientAndWait(client, () -> {
-                    if (client.gui != null && client.gui.screen() != null) {
-                        client.gui.setScreen(null);
+                    if (BeaconCompat.get().getScreen(client) != null) {
+                        BeaconCompat.get().setScreen(client, null);
                     }
                 });
             }

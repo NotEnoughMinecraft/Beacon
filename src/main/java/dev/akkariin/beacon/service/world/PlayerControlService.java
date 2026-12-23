@@ -1,6 +1,7 @@
 package dev.akkariin.beacon.service.world;
 
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
@@ -13,8 +14,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -131,9 +130,7 @@ public final class PlayerControlService {
         }
         Entity target = resolveEntity(level, ctx);
         gameMode.attack(player, target);
-        ItemStack mainHand = player.getMainHandItem();
-        SwingAnimation anim = mainHand.isEmpty() ? SwingAnimation.DEFAULT : mainHand.getAttackAnimation();
-        player.swing(InteractionHand.MAIN_HAND, anim, false);
+        BeaconCompat.get().swingHand(player, InteractionHand.MAIN_HAND);
 
         JsonObject res = new JsonObject();
         res.addProperty("action", "attack_entity");
@@ -164,9 +161,7 @@ public final class PlayerControlService {
 
     private static JsonObject swingHand(LocalPlayer player, String handStr) {
         InteractionHand hand = parseHand(handStr);
-        ItemStack stack = player.getItemInHand(hand);
-        SwingAnimation anim = stack.isEmpty() ? SwingAnimation.DEFAULT : stack.getAttackAnimation();
-        boolean started = player.swing(hand, anim, false);
+        boolean started = BeaconCompat.get().swingHand(player, hand);
 
         JsonObject res = new JsonObject();
         res.addProperty("action", "swing_hand");

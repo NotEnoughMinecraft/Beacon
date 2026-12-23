@@ -2,6 +2,7 @@ package dev.akkariin.beacon.service.server;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.integration.IntegrationRegistry;
 import dev.akkariin.beacon.integration.IntegrationStatus;
 import dev.akkariin.beacon.integration.ViaFabricPlusAdapter;
@@ -97,7 +98,7 @@ public final class ServerConnectionService {
         if ("cancel".equals(action)) {
             return ctx.clientExecutor().supplyAsync(() -> {
                 Minecraft client = Minecraft.getInstance();
-                Screen current = client.gui != null ? client.gui.screen() : null;
+                Screen current = BeaconCompat.get().getScreen(client);
                 if (!(current instanceof ConnectScreen connectScreen)) {
                     throw new RpcException(
                             RpcErrorCode.NO_ACTIVE_SCREEN,
@@ -119,7 +120,7 @@ public final class ServerConnectionService {
                 boolean wasConnected = client.level != null || client.getConnection() != null;
                 if (wasConnected) {
                     client.disconnectFromWorld(Component.literal("Disconnected by Beacon"));
-                } else if (client.gui != null && client.gui.screen() instanceof ConnectScreen connectScreen) {
+                } else if (BeaconCompat.get().getScreen(client) instanceof ConnectScreen connectScreen) {
                     abortConnectScreen(client, connectScreen);
                     wasConnected = true;
                 }
@@ -193,15 +194,16 @@ public final class ServerConnectionService {
                 }
             }
 
-            if (client.gui != null && client.gui.screen() instanceof ConnectScreen existingConnectScreen) {
+            if (BeaconCompat.get().getScreen(client) instanceof ConnectScreen existingConnectScreen) {
                 abortConnectScreen(client, existingConnectScreen);
             }
             if (client.level != null || client.getConnection() != null) {
                 client.disconnectFromWorld(Component.literal("Connecting to " + targetData.ip));
             }
 
-            Screen parent = client.gui != null && client.gui.screen() != null
-                    ? client.gui.screen()
+            Screen currentScreen = BeaconCompat.get().getScreen(client);
+            Screen parent = currentScreen != null
+                    ? currentScreen
                     : new JoinMultiplayerScreen(new TitleScreen());
 
             ServerAddress parsed = ServerAddress.parseString(targetData.ip);
@@ -238,8 +240,6 @@ public final class ServerConnectionService {
         } else {
             connectScreen.onClose();
         }
-        if (client.gui != null) {
-            client.gui.setScreen(parent);
-        }
+        BeaconCompat.get().setScreen(client, parent);
     }
 }

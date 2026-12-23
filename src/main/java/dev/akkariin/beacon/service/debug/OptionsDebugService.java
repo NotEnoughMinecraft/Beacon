@@ -2,6 +2,7 @@ package dev.akkariin.beacon.service.debug;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
@@ -58,12 +59,7 @@ public final class OptionsDebugService {
                     case "guiScale" -> opts.guiScale().set(val.getAsInt());
                     case "gamma" -> opts.gamma().set(val.getAsDouble());
                     case "maxFps" -> opts.framerateLimit().set(val.getAsInt());
-                    case "hideGui" -> {
-                        boolean target = val.getAsBoolean();
-                        if (client.gui != null && client.gui.hud != null && client.gui.hud.isHidden() != target) {
-                            client.gui.hud.toggle();
-                        }
-                    }
+                    case "hideGui" -> BeaconCompat.get().setHudHidden(client, val.getAsBoolean());
                     default -> throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Unsupported option: " + key);
                 }
             }
@@ -84,8 +80,7 @@ public final class OptionsDebugService {
         res.addProperty("guiScale", opts.guiScale().get());
         res.addProperty("gamma", opts.gamma().get());
         res.addProperty("maxFps", opts.framerateLimit().get());
-        boolean hideGui = client.gui != null && client.gui.hud != null && client.gui.hud.isHidden();
-        res.addProperty("hideGui", hideGui);
+        res.addProperty("hideGui", BeaconCompat.get().isHudHidden(client));
         return res;
     }
 

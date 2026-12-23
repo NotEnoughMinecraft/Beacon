@@ -2,6 +2,7 @@ package dev.akkariin.beacon.ipc;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.safety.SafetyController;
 import org.junit.jupiter.api.AfterEach;
@@ -81,7 +82,7 @@ class IpcServerTest {
         JsonObject health = JsonParser.parseString(resp.body()).getAsJsonObject();
         assertTrue(health.get("ok").getAsBoolean());
         assertEquals("beacon", health.get("modId").getAsString());
-        assertEquals("26.4", health.get("minecraftVersion").getAsString());
+        assertEquals(BeaconCompat.get().minecraftVersion(), health.get("minecraftVersion").getAsString());
         assertTrue(health.get("inWorld").getAsBoolean());
         assertEquals("net.minecraft.client.gui.screens.PauseScreen", health.get("currentScreen").getAsString());
         assertFalse(health.getAsJsonObject("safety").get("aborted").getAsBoolean());

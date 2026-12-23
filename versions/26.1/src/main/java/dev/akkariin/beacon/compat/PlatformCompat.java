@@ -1,0 +1,184 @@
+package dev.akkariin.beacon.compat;
+
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.InputConstants;
+import dev.akkariin.beacon.ipc.RpcErrorCode;
+import dev.akkariin.beacon.ipc.RpcException;
+import dev.akkariin.beacon.mixin.compat.AbstractContainerScreenAccessor;
+import dev.akkariin.beacon.mixin.compat.KeyboardHandlerGlfwAccessor;
+import dev.akkariin.beacon.mixin.compat.MouseHandlerGlfwAccessor;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.KeyboardHandler;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.MouseHandler;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.CycleButton;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.screens.Overlay;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundPlayerChatPacket;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.level.levelgen.WorldDimensions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+
+import java.util.function.Consumer;
+
+/**
+ * {@link BeaconCompat} implementation for Minecraft 26.1.x (GLFW input, pre-26.2 Gui API).
+ */
+public final class PlatformCompat implements BeaconCompat {
+
+    public static final BeaconCompat INSTANCE = new PlatformCompat();
+
+    private PlatformCompat() {
+    }
+
+    @Override
+    public String minecraftVersion() {
+        return "26.1.2";
+    }
+
+    @Override
+    public InputBackend inputBackend() {
+        return InputBackend.GLFW;
+    }
+
+    @Override
+    public InputConstants.Type keyboardInputType() {
+        return InputConstants.Type.KEYSYM;
+    }
+
+    @Override
+    public int toNativeMouseButton(int logicalButton) {
+        if (logicalButton < 0 || logicalButton > 2) {
+            throw new RpcException(RpcErrorCode.INVALID_PARAMS, "button must be between 0 and 2");
+        }
+        return logicalButton;
+    }
+
+    @Override
+    public KeyEvent createKeyEvent(int nativeKey, int secondaryCode, int modifiers, boolean repeat) {
+        return new KeyEvent(nativeKey, secondaryCode, modifiers);
+    }
+
+    @Override
+    public void dispatchMouseMove(MouseHandler handler, long windowHandle, double x, double y, double dx, double dy) {
+        ((MouseHandlerGlfwAccessor) handler).beacon$invokeOnMove(windowHandle, x, y);
+    }
+
+    @Override
+    public void dispatchMouseButton(MouseHandler handler, long windowHandle, MouseButtonInfo info, int action) {
+        ((MouseHandlerGlfwAccessor) handler).beacon$invokeOnButton(windowHandle, info, action);
+    }
+
+    @Override
+    public void dispatchMouseScroll(MouseHandler handler, long windowHandle, double scrollX, double scrollY) {
+        ((MouseHandlerGlfwAccessor) handler).beacon$invokeOnScroll(windowHandle, scrollX, scrollY);
+    }
+
+    @Override
+    public void dispatchKeyPress(KeyboardHandler handler, long windowHandle, int action, KeyEvent event) {
+        ((KeyboardHandlerGlfwAccessor) handler).beacon$invokeKeyPress(windowHandle, action, event);
+    }
+
+    @Override
+    public void dispatchCharTyped(KeyboardHandler handler, long windowHandle, CharacterEvent event) {
+        ((KeyboardHandlerGlfwAccessor) handler).beacon$invokeCharTyped(windowHandle, event);
+    }
+
+    @Override
+    public Screen getScreen(Minecraft client) {
+        return client.screen;
+    }
+
+    @Override
+    public void setScreen(Minecraft client, Screen screen) {
+        client.setScreen(screen);
+    }
+
+    @Override
+    public Overlay getOverlay(Minecraft client) {
+        return client.getOverlay();
+    }
+
+    @Override
+    public RenderTarget getMainRenderTarget(Minecraft client) {
+        return client.getMainRenderTarget();
+    }
+
+    @Override
+    public boolean isHudHidden(Minecraft client) {
+        return client.options != null && client.options.hideGui;
+    }
+
+    @Override
+    public void setHudHidden(Minecraft client, boolean hidden) {
+        if (client.options != null) {
+            client.options.hideGui = hidden;
+        }
+    }
+
+    @Override
+    public boolean isWidgetVisible(AbstractWidget widget) {
+        return widget.visible;
+    }
+
+    @Override
+    public String tryGetCycleButtonValue(GuiEventListener widget) {
+        if (widget instanceof CycleButton<?> cb) {
+            return String.valueOf(cb.getValue());
+        }
+        return null;
+    }
+
+    @Override
+    public void clickContainerSlot(AbstractContainerScreen<?> screen, int slotIndex, int button, ContainerInput inputType) {
+        AbstractContainerScreenAccessor acs = (AbstractContainerScreenAccessor) screen;
+        AbstractContainerMenu menu = acs.beacon$getMenu();
+        Slot slot = menu.slots.get(slotIndex);
+        acs.beacon$invokeSlotClicked(slot, slotIndex, button, inputType);
+    }
+
+    @Override
+    public boolean swingHand(LocalPlayer player, InteractionHand hand) {
+        player.swing(hand);
+        return true;
+    }
+
+    @Override
+    public void registerAbortKeyMapping(KeyMapping mapping) {
+        KeyMappingHelper.registerKeyMapping(mapping);
+    }
+
+    @Override
+    public void registerScreenAfterExtract(Screen screen, Consumer<GuiGraphicsExtractor> renderer) {
+        ScreenEvents.afterExtract(screen).register((s, graphics, mouseX, mouseY, tickDelta) -> renderer.accept(graphics));
+    }
+
+    @Override
+    public WorldDimensions createAutoTestWorldDimensions(HolderLookup.Provider registries) {
+        return WorldPresets.createFlatWorldDimensions(registries);
+    }
+
+    @Override
+    public String extractPlayerChatText(ClientboundPlayerChatPacket packet) {
+        Component unsigned = packet.unsignedContent();
+        if (unsigned != null) {
+            return unsigned.getString();
+        }
+        return packet.body() != null ? packet.body().content() : "";
+    }
+}

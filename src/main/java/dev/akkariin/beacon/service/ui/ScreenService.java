@@ -2,23 +2,21 @@ package dev.akkariin.beacon.service.ui;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
-import dev.akkariin.beacon.mixin.render.AbstractContainerScreenAccessor;
+import dev.akkariin.beacon.mixin.compat.AbstractContainerScreenAccessor;
 import dev.akkariin.beacon.mixin.render.EditBoxAccessor;
 import dev.akkariin.beacon.mixin.render.ScreenAccessor;
 import dev.akkariin.beacon.safety.SyntheticInputContext;
 import dev.akkariin.beacon.service.world.InventoryService;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.components.AbstractCycleButton;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.events.GuiEventListener;
-import net.minecraft.client.gui.components.inventory.SlotGroup;
-import net.minecraft.client.gui.components.inventory.SlotWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -37,7 +35,7 @@ import java.util.Locale;
 public final class ScreenService {
 
     public JsonObject inspect(Minecraft client) {
-        Screen screen = client.gui != null ? client.gui.screen() : null;
+        Screen screen = BeaconCompat.get().getScreen(client);
         if (screen == null) {
             JsonObject result = new JsonObject();
             result.addProperty("active", false);
@@ -72,7 +70,7 @@ public final class ScreenService {
                 w.addProperty("y", aw.getY());
                 w.addProperty("width", aw.getWidth());
                 w.addProperty("height", aw.getHeight());
-                w.addProperty("visible", aw.isVisible());
+                w.addProperty("visible", BeaconCompat.get().isWidgetVisible(aw));
                 w.addProperty("active", aw.isActive());
                 w.addProperty("hovered", aw.isHovered());
                 w.addProperty("message", aw.getMessage() != null ? aw.getMessage().getString() : "");
@@ -115,7 +113,7 @@ public final class ScreenService {
     }
 
     public JsonObject action(Minecraft client, RpcContext ctx) {
-        Screen screen = client.gui != null ? client.gui.screen() : null;
+        Screen screen = BeaconCompat.get().getScreen(client);
         if (screen == null) {
             throw new RpcException(RpcErrorCode.NO_ACTIVE_SCREEN, "No active screen is currently open");
         }
@@ -153,10 +151,11 @@ public final class ScreenService {
             ts.addProperty("cursorPosition", eb.getCursorPosition());
             return ts;
         }
-        if (widget instanceof AbstractCycleButton<?> cb) {
+        String cycleValue = BeaconCompat.get().tryGetCycleButtonValue(widget);
+        if (cycleValue != null) {
             JsonObject ts = new JsonObject();
             ts.addProperty("kind", "CycleButton");
-            ts.addProperty("value", String.valueOf(cb.getValue()));
+            ts.addProperty("value", cycleValue);
             return ts;
         }
         if (widget instanceof Checkbox checkbox) {
@@ -228,7 +227,7 @@ public final class ScreenService {
             clickX = aw.getX() + aw.getWidth() / 2.0;
             clickY = aw.getY() + aw.getHeight() / 2.0;
         }
-        MouseButtonEvent event = new MouseButtonEvent(clickX, clickY, new MouseButtonInfo(InputService.toSdlMouseButton(0), 0));
+        MouseButtonEvent event = new MouseButtonEvent(clickX, clickY, new MouseButtonInfo(InputService.toNativeMouseButton(0), 0));
         boolean clicked;
         try (var ignored = SyntheticInputContext.enter()) {
             clicked = target.mouseClicked(event, false);
@@ -321,22 +320,8 @@ public final class ScreenService {
             );
         };
 
-        SlotWidget matchedWidget = null;
-        List<SlotGroup> groups = acs.beacon$getSlotGroups();
-        if (groups != null) {
-            outer:
-            for (SlotGroup group : groups) {
-                for (SlotWidget sw : group.children()) {
-                    if (sw.slot().index == slotIndex) {
-                        matchedWidget = sw;
-                        break outer;
-                    }
-                }
-            }
-        }
-
         try (var ignored = SyntheticInputContext.enter()) {
-            acs.beacon$invokeSlotClicked(matchedWidget, slotIndex, button, containerInput);
+            BeaconCompat.get().clickContainerSlot(containerScreen, slotIndex, button, containerInput);
         }
 
         JsonObject res = new JsonObject();

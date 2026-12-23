@@ -536,22 +536,36 @@ public final class FabricEventService {
         try {
             Class<?> cls = findArrayBackedEventClass(event.getClass());
             if (cls != null) {
-                if (tracked.componentType == null) {
-                    Field fComp = cls.getDeclaredField("componentType");
-                    fComp.setAccessible(true);
-                    Object ct = fComp.get(event);
-                    if (ct instanceof Class<?> c) {
-                        tracked.componentType = c;
-                        if (tracked.name == null || tracked.name.startsWith("Event@")) {
-                            tracked.name = defaultEventName(c, event);
-                        }
-                    }
-                }
                 Field fHandlers = cls.getDeclaredField("handlers");
                 fHandlers.setAccessible(true);
                 Object h = fHandlers.get(event);
                 if (h instanceof Object[] arr) {
                     tracked.handlers = arr.clone();
+                    if (tracked.componentType == null) {
+                        Class<?> inferred = arr.getClass().getComponentType();
+                        if (inferred != null && inferred != Object.class) {
+                            tracked.componentType = inferred;
+                            if (tracked.name == null || tracked.name.startsWith("Event@")) {
+                                tracked.name = defaultEventName(inferred, event);
+                            }
+                        }
+                    }
+                }
+
+                if (tracked.componentType == null) {
+                    try {
+                        Field fComp = cls.getDeclaredField("componentType");
+                        fComp.setAccessible(true);
+                        Object ct = fComp.get(event);
+                        if (ct instanceof Class<?> c) {
+                            tracked.componentType = c;
+                            if (tracked.name == null || tracked.name.startsWith("Event@")) {
+                                tracked.name = defaultEventName(c, event);
+                            }
+                        }
+                    } catch (NoSuchFieldException ignored) {
+                        // Fabric API base <2.1 (MC 26.1-26.3) does not store componentType separately.
+                    }
                 }
 
                 Field fSorted = cls.getDeclaredField("sortedPhases");

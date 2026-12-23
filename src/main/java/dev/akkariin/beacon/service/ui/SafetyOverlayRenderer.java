@@ -1,6 +1,7 @@
 package dev.akkariin.beacon.service.ui;
 
 import dev.akkariin.beacon.client.BeaconClient;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.safety.SafetyController;
 import dev.akkariin.beacon.safety.SafetyStateSnapshot;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -45,7 +46,7 @@ public final class SafetyOverlayRenderer {
             return;
         }
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) ->
-                ScreenEvents.afterExtract(screen).register((s, graphics) -> renderFromScreen(graphics)));
+                BeaconCompat.get().registerScreenAfterExtract(screen, SafetyOverlayRenderer::renderFromScreen));
         registeredScreenHooks = true;
     }
 

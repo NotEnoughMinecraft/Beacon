@@ -10,3 +10,9 @@ pluginManagement {
 }
 
 rootProject.name = 'beacon'
+
+include 'mc26_1', 'mc26_2', 'mc26_3', 'mc26_4'
+project(':mc26_1').projectDir = file('versions/26.1')
+project(':mc26_2').projectDir = file('versions/26.2')
+project(':mc26_3').projectDir = file('versions/26.3')
+project(':mc26_4').projectDir = file('versions/26.4')

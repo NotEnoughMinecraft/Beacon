@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.akkariin.beacon.mixin.compat",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "MixinKeyboard",
+    "MixinMouse"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
