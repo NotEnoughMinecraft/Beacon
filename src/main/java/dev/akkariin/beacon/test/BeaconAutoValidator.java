@@ -1,0 +1,915 @@
+package dev.akkariin.beacon.test;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.blaze3d.platform.InputConstants;
+import dev.akkariin.beacon.agent.BeaconAgent;
+import dev.akkariin.beacon.client.BeaconClient;
+import dev.akkariin.beacon.config.BeaconConfig;
+import dev.akkariin.beacon.ipc.IpcServer;
+import dev.akkariin.beacon.ipc.RpcErrorCode;
+import dev.akkariin.beacon.safety.SafetyController;
+import dev.akkariin.beacon.service.ui.BeaconKeyMappings;
+import dev.akkariin.beacon.service.ui.InputService;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+/**
+ * Automated end-to-end validator for Beacon against a live Minecraft 26.4 client &amp; IPC server.
+ *
+ * <p>When {@code -Dbeacon.auto_test=true} is enabled, automatically creates/opens an ephemeral
+ * singleplayer test world from {@link TitleScreen}, exercises R1–R5 RPC endpoints over HTTP/1.1
+ * with Bearer authentication, writes a JSON report, and exits cleanly when
+ * {@code -Dbeacon.auto_test.exit=true} is set.</p>
+ */
+public final class BeaconAutoValidator {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("Beacon-AutoTest");
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final String TEST_WORLD_ID = "beacon_autotest";
+    private static final String PROP_AUTO_TEST = "beacon.auto_test";
+    private static final String PROP_AUTO_TEST_EXIT = "beacon.auto_test.exit";
+
+    private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
+    private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
+    private static final AtomicBoolean WORLD_LAUNCH_TRIGGERED = new AtomicBoolean(false);
+    private static final AtomicBoolean AUTO_TEST_TRIGGERED = new AtomicBoolean(false);
+    private static final AtomicInteger TITLE_TICKS = new AtomicInteger(0);
+    private static final AtomicInteger IN_WORLD_TICKS = new AtomicInteger(0);
+
+    private BeaconAutoValidator() {
+    }
+
+    public static void register(BeaconClient beaconClient) {
+        if (!REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+        if (!isAutoTestEnabled()) {
+            return;
+        }
+
+        LOGGER.info("Beacon automated client validator armed (-D{}=true, exit={})",
+                PROP_AUTO_TEST, isAutoExitEnabled());
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (client == null) {
+                return;
+            }
+            if (client.level == null) {
+                IN_WORLD_TICKS.set(0);
+                if (!WORLD_LAUNCH_TRIGGERED.get() && client.gui != null && client.gui.overlay() == null) {
+                    Screen screen = client.gui.screen();
+                    if (screen instanceof AccessibilityOnboardingScreen onboarding) {
+                        LOGGER.info("[Beacon AutoTest] Dismissing AccessibilityOnboardingScreen...");
+                        onboarding.onClose();
+                    } else if (screen instanceof TitleScreen) {
+                        if (TITLE_TICKS.incrementAndGet() >= 5
+                                && WORLD_LAUNCH_TRIGGERED.compareAndSet(false, true)) {
+                            launchAutoTestWorld(client);
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (client.player != null && client.getConnection() != null && !AUTO_TEST_TRIGGERED.get()) {
+                if (IN_WORLD_TICKS.incrementAndGet() >= 30
+                        && AUTO_TEST_TRIGGERED.compareAndSet(false, true)) {
+                    runAsync(client, beaconClient, null);
+                }
+            }
+        });
+    }
+
+    public static boolean isAutoTestEnabled() {
+        return Boolean.getBoolean(PROP_AUTO_TEST);
+    }
+
+    public static boolean isAutoExitEnabled() {
+        return Boolean.getBoolean(PROP_AUTO_TEST_EXIT);
+    }
+
+    public static void runAsync(Minecraft client, @Nullable Consumer<Component> feedback) {
+        runAsync(client, BeaconClient.getInstance(), feedback);
+    }
+
+    public static void runAsync(
+            Minecraft client,
+            BeaconClient beaconClient,
+            @Nullable Consumer<Component> feedback
+    ) {
+        if (!RUNNING.compareAndSet(false, true)) {
+            notify(feedback, Component.literal("[Beacon] Automated validator is already running.")
+                    .withStyle(ChatFormatting.YELLOW));
+            return;
+        }
+
+        Thread worker = new Thread(() -> {
+            try {
+                ValidationReport report = runValidationSuite(client, beaconClient, feedback);
+                writeReportFile(client, report);
+
+                if (isAutoExitEnabled()) {
+                    if (report.isSuccess()) {
+                        LOGGER.info("[Beacon AutoTest] All {} checks passed; stopping client cleanly.",
+                                report.passed().size());
+                        client.execute(client::stop);
+                    } else {
+                        LOGGER.error("[Beacon AutoTest] {} check(s) failed; exiting with code 1.",
+                                report.failed().size());
+                        beaconClient.shutdown();
+                        System.exit(1);
+                    }
+                }
+            } catch (Throwable t) {
+                LOGGER.error("[Beacon AutoTest] Unhandled validator error", t);
+                notify(feedback, Component.literal("[Beacon] Validator crashed: " + t.getMessage())
+                        .withStyle(ChatFormatting.RED));
+                if (isAutoExitEnabled()) {
+                    beaconClient.shutdown();
+                    System.exit(1);
+                }
+            } finally {
+                RUNNING.set(false);
+            }
+        }, "beacon-auto-validator");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static void launchAutoTestWorld(Minecraft client) {
+        try {
+            Path worldDir = client.getLevelSource().getLevelPath(TEST_WORLD_ID);
+            if (Files.exists(worldDir)) {
+                deleteDirectoryQuietly(worldDir);
+            }
+            LOGGER.info("[Beacon AutoTest] Launching ephemeral test world '{}'...", TEST_WORLD_ID);
+            LevelSettings settings = new LevelSettings(
+                    "Beacon AutoTest",
+                    GameType.CREATIVE,
+                    new LevelSettings.DifficultySettings(Difficulty.PEACEFUL, false, false),
+                    true,
+                    WorldDataConfiguration.DEFAULT
+            );
+            WorldOptions options = new WorldOptions(123456789L, false, false);
+            client.createWorldOpenFlows().createFreshLevel(
+                    TEST_WORLD_ID,
+                    settings,
+                    options,
+                    WorldPresets::createTestWorldDimensions,
+                    client.gui != null ? client.gui.screen() : null
+            );
+        } catch (Throwable t) {
+            LOGGER.error("[Beacon AutoTest] Failed to launch ephemeral test world", t);
+            if (isAutoExitEnabled()) {
+                System.exit(1);
+            }
+        }
+    }
+
+    private static ValidationReport runValidationSuite(
+            Minecraft client,
+            BeaconClient beaconClient,
+            @Nullable Consumer<Component> feedback
+    ) {
+        LOGGER.info("=== Starting Beacon Live R1-R5 End-to-End Validation ===");
+        List<String> passed = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+
+        IpcServer ipc = beaconClient.getIpcServer();
+        BeaconConfig config = beaconClient.getConfig();
+        SafetyController safety = beaconClient.getSafetyController();
+
+        if (ipc == null || !ipc.isRunning()) {
+            failed.add("IPC server is not running");
+            return finishReport(passed, failed, feedback);
+        }
+
+        // Ensure clean initial safety state
+        safety.clearAbort();
+
+        String baseUrl = "http://" + ipc.getHost() + ":" + ipc.getPort();
+        String token = config.isAuthEnabled() ? config.getToken() : null;
+        HttpClient http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+        AtomicInteger seq = new AtomicInteger(1);
+
+        // 0. Health & Auth
+        runCheck("IPC GET /health & discovery", passed, failed, () -> {
+            HttpResponse<String> resp = get(http, baseUrl + "/health");
+            assertTrue(resp.statusCode() == 200, "Expected HTTP 200 from /health, got " + resp.statusCode());
+            JsonObject obj = JsonParser.parseString(resp.body()).getAsJsonObject();
+            assertTrue(obj.get("ok").getAsBoolean(), "/health ok != true");
+            assertTrue(obj.get("inWorld").getAsBoolean(), "/health inWorld != true");
+            assertTrue(obj.has("safety") && obj.get("safety").isJsonObject(), "missing safety object");
+            if (ipc.getDiscoveryFile() != null) {
+                assertTrue(Files.isRegularFile(ipc.getDiscoveryFile().getFilePath()),
+                        "Runtime discovery file missing");
+            }
+        });
+
+        if (config.isAuthEnabled()) {
+            runCheck("IPC Bearer Auth rejection (401)", passed, failed, () -> {
+                JsonObject body = new JsonObject();
+                body.addProperty("id", "auth-neg");
+                body.addProperty("method", "beacon/health");
+                body.add("params", new JsonObject());
+                HttpResponse<String> resp = postRaw(http, baseUrl + "/rpc", body.toString(), null);
+                assertTrue(resp.statusCode() == 401, "Expected 401 without token, got " + resp.statusCode());
+                JsonObject err = JsonParser.parseString(resp.body()).getAsJsonObject().getAsJsonObject("error");
+                assertEquals(RpcErrorCode.UNAUTHORIZED.name(), err.get("code").getAsString(), "auth error code");
+            });
+        }
+
+        // 1. R1 — Player, World, Inventory, Performance, Registries, Player Control
+        runCheck("R1 beacon/player/get", passed, failed, () -> {
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/player/get", null);
+            assertNonBlank(res.get("name").getAsString(), "player name");
+            assertTrue(res.has("health") && res.has("pos"), "player health/pos");
+        });
+
+        runCheck("R1 beacon/world/get", passed, failed, () -> {
+            JsonObject params = new JsonObject();
+            params.addProperty("entityRadius", 32);
+            params.addProperty("entityLimit", 25);
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/world/get", params);
+            assertNonBlank(res.get("dimension").getAsString(), "dimension");
+            assertTrue(res.get("nearbyEntities").isJsonArray(), "nearbyEntities array");
+        });
+
+        runCheck("R1 beacon/inventory/get", passed, failed, () -> {
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/inventory/get", null);
+            assertTrue(res.get("slots").isJsonArray() && res.getAsJsonArray("slots").size() >= 41,
+                    "expected >= 41 inventory slots");
+        });
+
+        runCheck("R1 beacon/performance/get", passed, failed, () -> {
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/performance/get", null);
+            assertTrue(res.has("fps") && res.has("jvm"), "fps and jvm");
+        });
+
+        runCheck("R1 beacon/registries/query", passed, failed, () -> {
+            JsonObject params = new JsonObject();
+            params.addProperty("registry", "item");
+            params.addProperty("filter", "diamond");
+            params.addProperty("limit", 20);
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/registries/query", params);
+            assertTrue(res.getAsJsonArray("entries").size() > 0, "expected diamond item entries");
+        });
+
+        runCheck("R1 beacon/player/control (swing_hand)", passed, failed, () -> {
+            JsonObject params = new JsonObject();
+            params.addProperty("action", "swing_hand");
+            params.addProperty("hand", "main");
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/player/control", params);
+            assertEquals("swing_hand", res.get("action").getAsString(), "action");
+        });
+
+        // 2. R2 — Screenshot, Screen Inspect/Action, Mouse/Keyboard Input, KeyMappings
+        runCheck("R2 beacon/screenshot (includeOverlay=true & false)", passed, failed, () -> {
+            JsonObject p1 = new JsonObject();
+            p1.addProperty("includeOverlay", true);
+            JsonObject r1 = callSuccess(http, baseUrl, token, seq, "beacon/screenshot", p1);
+            verifyPngBase64(r1);
+
+            JsonObject p2 = new JsonObject();
+            p2.addProperty("includeOverlay", false);
+            JsonObject r2 = callSuccess(http, baseUrl, token, seq, "beacon/screenshot", p2);
+            verifyPngBase64(r2);
+        });
+
+        runCheck("R2 beacon/screen/inspect & beacon/screen/action (PauseScreen)", passed, failed, () -> {
+            runOnClientAndWait(client, () -> client.gui.setScreen(new PauseScreen(true)));
+            try {
+                JsonObject inspect = callSuccess(http, baseUrl, token, seq, "beacon/screen/inspect", null);
+                assertTrue(inspect.get("active").getAsBoolean(), "expected PauseScreen active");
+                assertTrue(inspect.get("className").getAsString().contains("PauseScreen"),
+                        "expected PauseScreen class");
+                assertTrue(inspect.getAsJsonArray("widgets").size() > 0, "expected PauseScreen widgets");
+
+                JsonObject closeParams = new JsonObject();
+                closeParams.addProperty("action", "close");
+                JsonObject closeRes = callSuccess(http, baseUrl, token, seq, "beacon/screen/action", closeParams);
+                assertTrue(closeRes.get("closed").getAsBoolean(), "expected screen closed");
+            } finally {
+                runOnClientAndWait(client, () -> {
+                    if (client.gui != null && client.gui.screen() != null) {
+                        client.gui.setScreen(null);
+                    }
+                });
+            }
+        });
+
+        runCheck("R2 beacon/input/mouse & beacon/input/keyboard", passed, failed, () -> {
+            JsonObject mouseParams = new JsonObject();
+            mouseParams.addProperty("action", "move");
+            mouseParams.addProperty("coordMode", "gui");
+            mouseParams.addProperty("x", 100);
+            mouseParams.addProperty("y", 100);
+            JsonObject mouseRes = callSuccess(http, baseUrl, token, seq, "beacon/input/mouse", mouseParams);
+            assertEquals("move", mouseRes.get("action").getAsString(), "mouse action");
+
+            JsonObject keyParams = new JsonObject();
+            keyParams.addProperty("action", "tap");
+            keyParams.addProperty("key", "KEY_W");
+            keyParams.addProperty("holdMs", 25);
+            JsonObject keyRes = callSuccess(http, baseUrl, token, seq, "beacon/input/keyboard", keyParams);
+            assertEquals("tap", keyRes.get("action").getAsString(), "keyboard action");
+        });
+
+        runCheck("R2 beacon/keybindings/list & protected abort key", passed, failed, () -> {
+            JsonObject listParams = new JsonObject();
+            listParams.addProperty("filter", "abort_ai");
+            JsonObject listRes = callSuccess(http, baseUrl, token, seq, "beacon/keybindings/list", listParams);
+            JsonArray mappings = listRes.getAsJsonArray("keyMappings");
+            assertTrue(mappings.size() == 1, "expected key.beacon.abort_ai in list");
+            assertTrue(mappings.get(0).getAsJsonObject().get("protected").getAsBoolean(),
+                    "expected protected=true on abort key");
+
+            JsonObject ctrlParams = new JsonObject();
+            ctrlParams.addProperty("name", BeaconKeyMappings.ABORT_KEY_NAME);
+            ctrlParams.addProperty("action", "click");
+            JsonObject err = callError(http, baseUrl, token, seq, "beacon/keybindings/control", ctrlParams);
+            assertEquals(RpcErrorCode.INVALID_PARAMS.name(), err.get("code").getAsString(),
+                    "protected keybinding rejection");
+        });
+
+        // 3. R3 — Logs, Packets, Bytecode, Chat, Fabric Events, Mixin Audit, JVM, Options
+        runCheck("R3 beacon/logs/read & beacon/logs/copy path validation", passed, failed, () -> {
+            JsonObject readParams = new JsonObject();
+            readParams.addProperty("source", "buffer");
+            readParams.addProperty("lines", 50);
+            JsonObject readRes = callSuccess(http, baseUrl, token, seq, "beacon/logs/read", readParams);
+            assertTrue(readRes.getAsJsonArray("lines").size() > 0, "expected buffered log lines");
+
+            JsonObject badCopy = new JsonObject();
+            badCopy.addProperty("logFile", "../config/beacon.json");
+            JsonObject err = callError(http, baseUrl, token, seq, "beacon/logs/copy", badCopy);
+            assertEquals(RpcErrorCode.INVALID_PARAMS.name(), err.get("code").getAsString(),
+                    "traversal rejection");
+
+            Path logsDir = client.gameDirectory.toPath().resolve("logs");
+            if (Files.isRegularFile(logsDir.resolve("latest.log"))) {
+                JsonObject copyParams = new JsonObject();
+                copyParams.addProperty("logFile", "latest.log");
+                JsonObject copyRes = callSuccess(http, baseUrl, token, seq, "beacon/logs/copy", copyParams);
+                assertTrue(copyRes.get("bytes").getAsInt() > 0, "expected non-empty latest.log");
+            }
+        });
+
+        runCheck("R3 beacon/packets/capture", passed, failed, () -> {
+            JsonObject start = new JsonObject();
+            start.addProperty("action", "start");
+            callSuccess(http, baseUrl, token, seq, "beacon/packets/capture", start);
+
+            // Trigger an outbound packet so capture is guaranteed non-empty
+            JsonObject swing = new JsonObject();
+            swing.addProperty("action", "swing_hand");
+            swing.addProperty("hand", "main");
+            callSuccess(http, baseUrl, token, seq, "beacon/player/control", swing);
+            Thread.sleep(100);
+
+            JsonObject inspect = new JsonObject();
+            inspect.addProperty("action", "inspect");
+            inspect.addProperty("limit", 50);
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/packets/capture", inspect);
+            assertTrue(res.getAsJsonArray("packets").size() > 0, "expected captured packets > 0");
+        });
+
+        runCheck("R3 beacon/bytecode/export & beacon/bytecode/patch", passed, failed, () -> {
+            JsonObject exportParams = new JsonObject();
+            exportParams.addProperty("className", "net.minecraft.client.Minecraft");
+            exportParams.addProperty("format", "asm_text");
+            JsonObject exportRes = callSuccess(http, baseUrl, token, seq, "beacon/bytecode/export", exportParams);
+            assertTrue(exportRes.get("sizeBytes").getAsInt() > 1000, "expected Minecraft class bytes");
+            assertTrue(exportRes.get("disassembly").getAsString().contains("class "),
+                    "expected ASM disassembly");
+
+            JsonObject capParams = new JsonObject();
+            capParams.addProperty("action", "capabilities");
+            JsonObject capRes = callSuccess(http, baseUrl, token, seq, "beacon/bytecode/patch", capParams);
+            assertEquals(BeaconAgent.isAttached(), capRes.get("instrumentationAttached").getAsBoolean(),
+                    "instrumentationAttached");
+
+            if (!BeaconAgent.isAttached()) {
+                JsonObject redefParams = new JsonObject();
+                redefParams.addProperty("action", "redefine");
+                redefParams.addProperty("className", "net.minecraft.client.Minecraft");
+                redefParams.addProperty("classBytesBase64", "AAAA");
+                JsonObject err = callError(http, baseUrl, token, seq, "beacon/bytecode/patch", redefParams);
+                assertEquals(RpcErrorCode.BYTECODE_MODIFY_UNAVAILABLE.name(), err.get("code").getAsString(),
+                        "expected BYTECODE_MODIFY_UNAVAILABLE without -javaagent");
+            }
+        });
+
+        runCheck("R3 beacon/chat/send", passed, failed, () -> {
+            JsonObject params = new JsonObject();
+            params.addProperty("message", "/seed");
+            params.addProperty("waitForFeedbackMs", 350);
+            JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/chat/send", params);
+            assertTrue(res.get("sent").getAsBoolean(), "expected sent=true");
+            assertEquals("command", res.get("type").getAsString(), "expected command type");
+        });
+
+        runCheck("R3 beacon/events/fabric", passed, failed, () -> {
+            JsonObject list = new JsonObject();
+            list.addProperty("action", "list");
+            JsonObject listRes = callSuccess(http, baseUrl, token, seq, "beacon/events/fabric", list);
+            assertTrue(listRes.get("trackedEvents").getAsInt() > 0, "expected tracked Fabric events");
+
+            JsonObject enable = new JsonObject();
+            enable.addProperty("action", "trace_enable");
+            callSuccess(http, baseUrl, token, seq, "beacon/events/fabric", enable);
+            Thread.sleep(150);
+
+            JsonObject inspect = new JsonObject();
+            inspect.addProperty("action", "inspect");
+            inspect.addProperty("limit", 50);
+            JsonObject inspectRes = callSuccess(http, baseUrl, token, seq, "beacon/events/fabric", inspect);
+            assertTrue(inspectRes.getAsJsonArray("traces").size() > 0, "expected traced Fabric events");
+
+            JsonObject disable = new JsonObject();
+            disable.addProperty("action", "trace_disable");
+            callSuccess(http, baseUrl, token, seq, "beacon/events/fabric", disable);
+        });
+
+        runCheck("R3 debug/mixins, debug/jvm & debug/options/get", passed, failed, () -> {
+            JsonObject mixins = callSuccess(http, baseUrl, token, seq, "beacon/debug/mixins", null);
+            assertTrue(mixins.get("available").getAsBoolean(), "MixinAudit available");
+            assertTrue(mixins.get("configCount").getAsInt() > 0, "Mixin configs > 0");
+
+            JsonObject jvmParams = new JsonObject();
+            jvmParams.addProperty("action", "summary");
+            JsonObject jvm = callSuccess(http, baseUrl, token, seq, "beacon/debug/jvm", jvmParams);
+            assertTrue(jvm.has("memory") && jvm.getAsJsonObject("memory").has("heap") && jvm.has("threadCount"),
+                    "JVM summary fields");
+
+            JsonObject opts = callSuccess(http, baseUrl, token, seq, "beacon/debug/options/get", null);
+            assertTrue(opts.has("fov") && opts.has("renderDistance"), "options fields");
+        });
+
+        // 4. R4 — Mods, Integrations, AccountSwitch, ViaFabricPlus, Servers
+        runCheck("R4 beacon/mods/list & beacon/integrations/status", passed, failed, () -> {
+            JsonObject mods = callSuccess(http, baseUrl, token, seq, "beacon/mods/list", null);
+            assertTrue(mods.get("count").getAsInt() > 0, "mods count > 0");
+
+            JsonObject intStatus = callSuccess(http, baseUrl, token, seq, "beacon/integrations/status", null);
+            assertTrue(intStatus.has("accountswitch") && intStatus.has("viafabricplus"),
+                    "integration keys present");
+        });
+
+        runCheck("R4 soft integrations without AccountSwitch/ViaFabricPlus", passed, failed, () -> {
+            JsonObject acctList = callSuccess(http, baseUrl, token, seq, "beacon/account/list", null);
+            assertTrue(acctList.has("activeAccount") && !acctList.get("activeAccount").isJsonNull(),
+                    "activeAccount present");
+            boolean hasAs = acctList.getAsJsonObject("integration").get("available").getAsBoolean();
+            if (!hasAs) {
+                JsonObject swParams = new JsonObject();
+                swParams.addProperty("identifier", "TestPlayer");
+                JsonObject err = callError(http, baseUrl, token, seq, "beacon/account/switch", swParams);
+                assertEquals(RpcErrorCode.MOD_NOT_AVAILABLE.name(), err.get("code").getAsString(),
+                        "AccountSwitch MOD_NOT_AVAILABLE");
+            }
+
+            JsonObject viaVersions = callSuccess(http, baseUrl, token, seq, "beacon/via/versions", null);
+            boolean hasVia = viaVersions.get("available").getAsBoolean();
+            if (!hasVia) {
+                JsonObject setVer = new JsonObject();
+                setVer.addProperty("version", "1.21.4");
+                JsonObject err = callError(http, baseUrl, token, seq, "beacon/via/set_version", setVer);
+                assertEquals(RpcErrorCode.MOD_NOT_AVAILABLE.name(), err.get("code").getAsString(),
+                        "ViaFabricPlus MOD_NOT_AVAILABLE");
+            }
+        });
+
+        runCheck("R4 beacon/servers/list & beacon/servers/connect validation", passed, failed, () -> {
+            JsonObject servers = callSuccess(http, baseUrl, token, seq, "beacon/servers/list", null);
+            assertTrue(servers.get("servers").isJsonArray(), "servers array");
+
+            JsonObject invalidAddr = new JsonObject();
+            invalidAddr.addProperty("action", "connect");
+            invalidAddr.addProperty("address", "invalid:99999");
+            JsonObject err1 = callError(http, baseUrl, token, seq, "beacon/servers/connect", invalidAddr);
+            assertEquals(RpcErrorCode.INVALID_PARAMS.name(), err1.get("code").getAsString(),
+                    "invalid server address rejection");
+
+            JsonObject cancelParams = new JsonObject();
+            cancelParams.addProperty("action", "cancel");
+            JsonObject err2 = callError(http, baseUrl, token, seq, "beacon/servers/connect", cancelParams);
+            assertEquals(RpcErrorCode.NO_ACTIVE_SCREEN.name(), err2.get("code").getAsString(),
+                    "cancel without ConnectScreen");
+        });
+
+        // 5. R5 — Safety Session, Input Lock, Player Abort, Read-Only Bypass & Unlock
+        runCheck("R5 safety session, abort blocking & human-only unlock", passed, failed, () -> {
+            JsonObject begin = new JsonObject();
+            begin.addProperty("action", "begin");
+            begin.addProperty("label", "AutoValidator Session");
+            begin.addProperty("ttlMs", 10000);
+            JsonObject beginRes = callSuccess(http, baseUrl, token, seq, "beacon/safety/session", begin);
+            assertTrue(beginRes.get("inputBlocked").getAsBoolean(), "expected inputBlocked=true in session");
+            assertTrue(beginRes.get("sessionActive").getAsBoolean(), "expected sessionActive=true");
+            String sessionId = beginRes.get("activeSessionId").getAsString();
+
+            JsonObject status = callSuccess(http, baseUrl, token, seq, "beacon/safety/status", null);
+            assertTrue(status.get("inputBlocked").getAsBoolean(), "status inputBlocked=true");
+
+            JsonObject end = new JsonObject();
+            end.addProperty("action", "end");
+            end.addProperty("sessionId", sessionId);
+            JsonObject endRes = callSuccess(http, baseUrl, token, seq, "beacon/safety/session", end);
+            assertTrue(!endRes.get("sessionActive").getAsBoolean(), "expected sessionActive=false after end");
+
+            JsonObject statusAfterEnd = callSuccess(http, baseUrl, token, seq, "beacon/safety/status", null);
+            assertTrue(!statusAfterEnd.get("inputBlocked").getAsBoolean(), "expected inputBlocked=false after end");
+
+            // Trigger player abort -> MUTATING fails with AI_CONTROL_ABORTED, READ_ONLY succeeds
+            safety.triggerAbort("validator");
+            try {
+                JsonObject swing = new JsonObject();
+                swing.addProperty("action", "swing_hand");
+                JsonObject abortErr = callError(http, baseUrl, token, seq, "beacon/player/control", swing);
+                assertEquals(RpcErrorCode.AI_CONTROL_ABORTED.name(), abortErr.get("code").getAsString(),
+                        "expected AI_CONTROL_ABORTED on MUTATING call");
+
+                JsonObject roPlayer = callSuccess(http, baseUrl, token, seq, "beacon/player/get", null);
+                assertNonBlank(roPlayer.get("name").getAsString(), "READ_ONLY succeeds while aborted");
+            } finally {
+                safety.clearAbort();
+            }
+
+            // Confirm normal MUTATING control restored after unlock
+            JsonObject swingAfter = new JsonObject();
+            swingAfter.addProperty("action", "swing_hand");
+            callSuccess(http, baseUrl, token, seq, "beacon/player/control", swingAfter);
+        });
+
+        runCheck("R5 live Mixin input interception & F8 abort hotkey (in-world + PauseScreen)", passed, failed, () -> {
+            safety.clearAbort();
+            runOnClientAndWait(client, () -> {
+                if (client.gui != null && client.gui.screen() != null) {
+                    client.gui.setScreen(null);
+                }
+            });
+
+            JsonObject begin = new JsonObject();
+            begin.addProperty("action", "begin");
+            begin.addProperty("label", "Mixin Interception Check");
+            begin.addProperty("ttlMs", 10000);
+            JsonObject beginRes = callSuccess(http, baseUrl, token, seq, "beacon/safety/session", begin);
+            String sessionId = beginRes.get("activeSessionId").getAsString();
+            assertTrue(safety.isInputBlocked(), "expected inputBlocked=true during active session");
+
+            try {
+                // Non-synthetic KEY_ESCAPE & KEY_E & MouseButton must be cancelled by MixinKeyboard / MixinMouse
+                runOnClientAndWait(client, () -> {
+                    long windowHandle = client.getWindow().handle();
+                    client.keyboardHandler.keyPress(
+                            windowHandle,
+                            InputConstants.PRESS,
+                            new KeyEvent(InputConstants.KEY_ESCAPE, 27, 0, false)
+                    );
+                    client.keyboardHandler.keyPress(
+                            windowHandle,
+                            InputConstants.PRESS,
+                            new KeyEvent(InputConstants.KEY_E, InputConstants.KEYCODE_E, 0, false)
+                    );
+                    client.mouseHandler.onButton(
+                            windowHandle,
+                            new MouseButtonInfo(InputService.toSdlMouseButton(0), 0),
+                            InputConstants.PRESS
+                    );
+                });
+
+                runOnClientAndWait(client, () -> {
+                    assertTrue(client.gui.screen() == null,
+                            "expected non-synthetic KEY_ESCAPE/KEY_E cancelled while inputBlocked=true");
+                    assertTrue(!client.options.keyAttack.isDown(),
+                            "expected non-synthetic mouse press cancelled while inputBlocked=true");
+                });
+
+                // Non-synthetic F8 in-world must abort active session and set ABORTED
+                runOnClientAndWait(client, () -> {
+                    long windowHandle = client.getWindow().handle();
+                    client.keyboardHandler.keyPress(
+                            windowHandle,
+                            InputConstants.PRESS,
+                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
+                    );
+                });
+                assertTrue(safety.isAborted(), "expected non-synthetic F8 in-world to trigger ABORTED");
+                assertTrue(!safety.isInputBlocked(), "expected inputBlocked=false once aborted");
+
+                // Non-synthetic F8 again in-world must clear ABORTED
+                runOnClientAndWait(client, () -> {
+                    long windowHandle = client.getWindow().handle();
+                    client.keyboardHandler.keyPress(
+                            windowHandle,
+                            InputConstants.PRESS,
+                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
+                    );
+                });
+                assertTrue(!safety.isAborted(), "expected second non-synthetic F8 in-world to clear ABORTED");
+
+                // Open PauseScreen and verify non-synthetic F8 triggers ABORTED & unlocks even on open Screen
+                runOnClientAndWait(client, () -> client.gui.setScreen(new PauseScreen(true)));
+                runOnClientAndWait(client, () -> {
+                    long windowHandle = client.getWindow().handle();
+                    client.keyboardHandler.keyPress(
+                            windowHandle,
+                            InputConstants.PRESS,
+                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
+                    );
+                });
+                assertTrue(safety.isAborted(), "expected non-synthetic F8 on PauseScreen to trigger ABORTED");
+                runOnClientAndWait(client, () -> assertTrue(client.gui.screen() instanceof PauseScreen,
+                        "expected PauseScreen to remain open after F8 intercept"));
+
+                runOnClientAndWait(client, () -> {
+                    long windowHandle = client.getWindow().handle();
+                    client.keyboardHandler.keyPress(
+                            windowHandle,
+                            InputConstants.PRESS,
+                            new KeyEvent(InputConstants.KEY_F8, 1073741889, 0, false)
+                    );
+                });
+                assertTrue(!safety.isAborted(), "expected second non-synthetic F8 on PauseScreen to clear ABORTED");
+            } finally {
+                safety.clearAbort();
+                if (safety.getSnapshot().activeSessionId() != null) {
+                    safety.endSession(sessionId);
+                }
+                runOnClientAndWait(client, () -> {
+                    if (client.gui != null && client.gui.screen() != null) {
+                        client.gui.setScreen(null);
+                    }
+                });
+            }
+        });
+
+        return finishReport(passed, failed, feedback);
+    }
+
+    private static ValidationReport finishReport(
+            List<String> passed,
+            List<String> failed,
+            @Nullable Consumer<Component> feedback
+    ) {
+        LOGGER.info("=== Beacon Automated Validation Results ===");
+        for (String p : passed) {
+            LOGGER.info("  [PASS] {}", p);
+        }
+        for (String f : failed) {
+            LOGGER.error("  [FAIL] {}", f);
+        }
+        LOGGER.info("=== Summary: {} Passed, {} Failed ===", passed.size(), failed.size());
+
+        if (feedback != null) {
+            notify(feedback, Component.literal("=== Beacon R1-R5 Validation ===")
+                    .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+            for (String p : passed) {
+                notify(feedback, Component.literal("  ✔ " + p).withStyle(ChatFormatting.GREEN));
+            }
+            for (String f : failed) {
+                notify(feedback, Component.literal("  ✖ " + f).withStyle(ChatFormatting.RED));
+            }
+            if (failed.isEmpty()) {
+                notify(feedback, Component.literal("✔ All " + passed.size() + " checks passed!")
+                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
+            } else {
+                notify(feedback, Component.literal("✖ " + passed.size() + " passed, " + failed.size() + " failed!")
+                        .withStyle(ChatFormatting.RED, ChatFormatting.BOLD));
+            }
+        }
+        return new ValidationReport(passed, failed);
+    }
+
+    private static void writeReportFile(Minecraft client, ValidationReport report) {
+        try {
+            Path gameDir = client.gameDirectory != null ? client.gameDirectory.toPath() : Path.of(".");
+            Path out = gameDir.resolve("beacon-autotest-report.json");
+            JsonObject obj = new JsonObject();
+            obj.addProperty("success", report.isSuccess());
+            obj.addProperty("passedCount", report.passed().size());
+            obj.addProperty("failedCount", report.failed().size());
+            JsonArray pArr = new JsonArray();
+            report.passed().forEach(pArr::add);
+            JsonArray fArr = new JsonArray();
+            report.failed().forEach(fArr::add);
+            obj.add("passed", pArr);
+            obj.add("failed", fArr);
+            Files.writeString(out, GSON.toJson(obj) + "\n", StandardCharsets.UTF_8);
+            LOGGER.info("[Beacon AutoTest] Wrote report to {}", out.toAbsolutePath());
+        } catch (Exception e) {
+            LOGGER.warn("[Beacon AutoTest] Failed to write report file: {}", e.getMessage());
+        }
+    }
+
+    @FunctionalInterface
+    private interface CheckAction {
+        void run() throws Exception;
+    }
+
+    private static void runCheck(
+            String name,
+            List<String> passed,
+            List<String> failed,
+            CheckAction action
+    ) {
+        try {
+            action.run();
+            passed.add(name);
+        } catch (Throwable t) {
+            String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+            failed.add(name + ": " + msg);
+            LOGGER.error("[Beacon AutoTest] Check '{}' failed", name, t);
+        }
+    }
+
+    private static JsonObject callSuccess(
+            HttpClient http,
+            String baseUrl,
+            @Nullable String token,
+            AtomicInteger seq,
+            String method,
+            @Nullable JsonObject params
+    ) throws Exception {
+        JsonObject envelope = callRpc(http, baseUrl, token, seq, method, params);
+        if (!envelope.get("ok").getAsBoolean()) {
+            throw new AssertionError(method + " returned error: " + envelope.get("error"));
+        }
+        JsonElement res = envelope.get("result");
+        if (res == null || !res.isJsonObject()) {
+            throw new AssertionError(method + " result is not a JSON object");
+        }
+        return res.getAsJsonObject();
+    }
+
+    private static JsonObject callError(
+            HttpClient http,
+            String baseUrl,
+            @Nullable String token,
+            AtomicInteger seq,
+            String method,
+            @Nullable JsonObject params
+    ) throws Exception {
+        JsonObject envelope = callRpc(http, baseUrl, token, seq, method, params);
+        if (envelope.get("ok").getAsBoolean()) {
+            throw new AssertionError(method + " unexpectedly succeeded: " + envelope.get("result"));
+        }
+        return envelope.getAsJsonObject("error");
+    }
+
+    private static JsonObject callRpc(
+            HttpClient http,
+            String baseUrl,
+            @Nullable String token,
+            AtomicInteger seq,
+            String method,
+            @Nullable JsonObject params
+    ) throws Exception {
+        JsonObject req = new JsonObject();
+        req.addProperty("id", "val-" + seq.getAndIncrement());
+        req.addProperty("method", method);
+        req.add("params", params != null ? params : new JsonObject());
+        req.addProperty("timeoutMs", 15000);
+
+        HttpResponse<String> resp = postRaw(http, baseUrl + "/rpc", req.toString(), token);
+        assertTrue(resp.statusCode() == 200, method + " HTTP status " + resp.statusCode() + ": " + resp.body());
+        return JsonParser.parseString(resp.body()).getAsJsonObject();
+    }
+
+    private static HttpResponse<String> get(HttpClient http, String url) throws IOException, InterruptedException {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> postRaw(
+            HttpClient http,
+            String url,
+            String jsonBody,
+            @Nullable String token
+    ) throws IOException, InterruptedException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(20))
+                .header("Content-Type", "application/json; charset=utf-8")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
+        if (token != null && !token.isBlank()) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void verifyPngBase64(JsonObject screenshotResult) {
+        String b64 = screenshotResult.get("imageBase64").getAsString();
+        assertNonBlank(b64, "imageBase64");
+        byte[] bytes = Base64.getDecoder().decode(b64);
+        assertTrue(bytes.length > 64, "PNG bytes too small: " + bytes.length);
+        assertTrue(
+                bytes[0] == (byte) 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47,
+                "Invalid PNG magic header"
+        );
+        assertTrue(screenshotResult.get("width").getAsInt() > 0, "screenshot width <= 0");
+        assertTrue(screenshotResult.get("height").getAsInt() > 0, "screenshot height <= 0");
+    }
+
+    private static void runOnClientAndWait(Minecraft client, Runnable task) throws Exception {
+        CompletableFuture<Void> cf = new CompletableFuture<>();
+        client.execute(() -> {
+            try {
+                task.run();
+                cf.complete(null);
+            } catch (Throwable t) {
+                cf.completeExceptionally(t);
+            }
+        });
+        cf.get(5, TimeUnit.SECONDS);
+    }
+
+    private static void deleteDirectoryQuietly(Path dir) {
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                }
+            });
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void notify(@Nullable Consumer<Component> feedback, Component msg) {
+        if (feedback != null) {
+            feedback.accept(msg);
+        }
+    }
+
+    private static void assertTrue(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private static void assertEquals(Object expected, Object actual, String label) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(label + " mismatch: expected=" + expected + ", actual=" + actual);
+        }
+    }
+
+    private static void assertNonBlank(String val, String label) {
+        if (val == null || val.isBlank()) {
+            throw new AssertionError(label + " is blank");
+        }
+    }
+
+    public record ValidationReport(List<String> passed, List<String> failed) {
+        public boolean isSuccess() {
+            return failed.isEmpty();
+        }
+    }
+}

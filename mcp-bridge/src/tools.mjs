@@ -1,0 +1,1096 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import crypto from "node:crypto";
+import { IpcRpcError } from "./ipc-client.mjs";
+
+const CONTROL_MODES = {
+  READ_ONLY: "READ_ONLY",
+  MUTATING: "MUTATING"
+};
+
+export function createToolRegistry(options = {}) {
+  const workspaceDir = path.resolve(
+    options.workspaceDir || process.env.BEACON_MCP_WORKSPACE_DIR || process.cwd()
+  );
+  const defaultLogDir = path.resolve(
+    options.logDir || process.env.BEACON_MCP_LOG_DIR || path.join(workspaceDir, "beacon-logs")
+  );
+  const logBaseDir = path.resolve(
+    options.logDir || process.env.BEACON_MCP_LOG_DIR || workspaceDir
+  );
+  const defaultBytecodeDir = path.resolve(
+    options.bytecodeDir || process.env.BEACON_MCP_BYTECODE_DIR || path.join(workspaceDir, "beacon-bytecode")
+  );
+  const bytecodeBaseDir = path.resolve(
+    options.bytecodeDir || process.env.BEACON_MCP_BYTECODE_DIR || workspaceDir
+  );
+
+  const toolDefs = buildToolDefinitions();
+  const toolMap = new Map(toolDefs.map((t) => [t.name, t]));
+
+  function listTools() {
+    return toolDefs.map(({ name, description, inputSchema, annotations }) => ({
+      name,
+      description,
+      inputSchema,
+      annotations
+    }));
+  }
+
+  async function callTool(name, rawArgs, ipcClient) {
+    const tool = toolMap.get(name);
+    if (!tool) {
+      throw new IpcRpcError("METHOD_NOT_FOUND", `Unknown MCP tool: ${name}`, { tool: name });
+    }
+
+    const args = normalizeArgs(rawArgs);
+    validateRequiredAndTypes(tool, args);
+
+    if (tool.execute) {
+      return await tool.execute(args, ipcClient, {
+        workspaceDir,
+        defaultLogDir,
+        logBaseDir,
+        defaultBytecodeDir,
+        bytecodeBaseDir
+      });
+    }
+
+    const rpcMethod = typeof tool.resolveRpcMethod === "function"
+      ? tool.resolveRpcMethod(args)
+      : tool.rpcMethod;
+
+    const rpcParams = typeof tool.buildParams === "function"
+      ? tool.buildParams(args)
+      : args;
+
+    const result = await ipcClient.callRpc(rpcMethod, rpcParams, tool.callOptions);
+    return textJsonResult(result);
+  }
+
+  return {
+    listTools,
+    callTool,
+    getToolNames: () => toolDefs.map((t) => t.name)
+  };
+}
+
+function buildToolDefinitions() {
+  return [
+    // =========================================================================
+    // R1 — Observation, State Queries & Core Control
+    // =========================================================================
+    {
+      name: "beacon_health",
+      description: "Check Beacon Minecraft mod IPC health, version, active screen, safety abort state, and bridge connection metadata.",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          viaRpc: {
+            type: "boolean",
+            description: "If true, query POST /rpc beacon/health instead of GET /health."
+          }
+        }
+      },
+      async execute(args, ipcClient) {
+        if (args.viaRpc === true) {
+          const startedAt = Date.now();
+          const result = await ipcClient.callRpc("beacon/health", {});
+          const target = await ipcClient.resolveTarget();
+          return textJsonResult({
+            ...result,
+            bridge: {
+              ...ipcClient.getConnectionMetadata(target),
+              latencyMs: Date.now() - startedAt
+            }
+          });
+        }
+        const { health, meta } = await ipcClient.getHealth();
+        return textJsonResult({
+          ...health,
+          bridge: meta
+        });
+      }
+    },
+    {
+      name: "beacon_get_player",
+      description: "Get local Minecraft player state: position, velocity, rotation, health, food, XP, gameMode, dimension, movement flags, hands, and active effects.",
+      rpcMethod: "beacon/player/get",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_get_world",
+      description: "Get current world state: dimension, time, weather, loaded chunks, crosshair hitResult, and nearby entities.",
+      rpcMethod: "beacon/world/get",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          entityRadius: { type: "number", minimum: 1, maximum: 128, default: 32 },
+          entityLimit: { type: "integer", minimum: 1, maximum: 500, default: 50 },
+          entityType: { type: "string", description: "Optional entity type id or substring filter." }
+        }
+      }
+    },
+    {
+      name: "beacon_get_inventory",
+      description: "Get player inventory slots (0..40), armor, offhand, selected hotbar slot, and any open container menu slots.",
+      rpcMethod: "beacon/inventory/get",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_get_performance",
+      description: "Get client FPS, frame time, integrated server MSPT/TPS (if singleplayer), JVM heap/non-heap memory, and thread count.",
+      rpcMethod: "beacon/performance/get",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_get_mods",
+      description: "List all loaded Fabric mods (id, name, version, authors, environment) and soft-integration status.",
+      rpcMethod: "beacon/mods/list",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_get_registries",
+      description: "Query Minecraft built-in registries (block, item, entity_type, biome, mob_effect, enchantment, data_component_type) with pagination and filter.",
+      rpcMethod: "beacon/registries/query",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiredFields: ["registry"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["registry"],
+        properties: {
+          registry: {
+            type: "string",
+            enum: ["block", "item", "entity_type", "biome", "mob_effect", "enchantment", "data_component_type"]
+          },
+          filter: { type: "string" },
+          offset: { type: "integer", minimum: 0, default: 0 },
+          limit: { type: "integer", minimum: 1, maximum: 500, default: 100 }
+        }
+      }
+    },
+    {
+      name: "beacon_player_control",
+      description: "Perform direct player actions (set_hotbar_slot, look_at, attack_entity, interact_entity, swing_hand, disconnect). Guarded by R5 safety lock.",
+      rpcMethod: "beacon/player/control",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["set_hotbar_slot", "look_at", "attack_entity", "interact_entity", "swing_hand", "disconnect"]
+          },
+          slot: { type: "integer", minimum: 0, maximum: 8 },
+          x: { type: "number" },
+          y: { type: "number" },
+          z: { type: "number" },
+          yaw: { type: "number" },
+          pitch: { type: "number" },
+          entityId: { type: "integer" },
+          uuid: { type: "string" },
+          hand: { type: "string", enum: ["main", "off"] },
+          reason: { type: "string" }
+        }
+      }
+    },
+
+    // =========================================================================
+    // R2 — Screenshot, Screen Object Inspection/Control, Computer-Use Input & KeyMappings
+    // =========================================================================
+    {
+      name: "beacon_screenshot",
+      description: "Capture the Minecraft client framebuffer as a PNG image and return an MCP image content block plus screen/resolution metadata. Optionally writes the PNG to savePath inside the MCP workspace.",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          savePath: {
+            type: "string",
+            description: "Optional relative path within the MCP workspace where the PNG should also be saved."
+          },
+          includeOverlay: {
+            type: "boolean",
+            default: false,
+            description: "Whether to include the Beacon R5 safety overlay in the captured frame (defaults to false so screenshots are clean)."
+          }
+        }
+      },
+      async execute(args, ipcClient, ctx) {
+        let resolvedSavePath = null;
+        if (args.savePath !== undefined) {
+          if (typeof args.savePath !== "string" || args.savePath.trim().length === 0) {
+            throw new IpcRpcError("INVALID_PARAMS", "savePath must be a non-empty string");
+          }
+          resolvedSavePath = await resolveSafePath(args.savePath, ctx.workspaceDir, "savePath");
+        }
+
+        const rpcParams = {
+          includeOverlay: args.includeOverlay !== undefined ? args.includeOverlay : false
+        };
+        if (resolvedSavePath !== null) {
+          rpcParams.savePath = args.savePath;
+        }
+
+        const result = await ipcClient.callRpc("beacon/screenshot", rpcParams, { rpcTimeoutMs: 15000 });
+        const imageBase64 = result.imageBase64;
+        if (typeof imageBase64 !== "string" || imageBase64.length === 0) {
+          throw new IpcRpcError("EXECUTION_ERROR", "Mod screenshot response missing imageBase64");
+        }
+        const mimeType = result.mimeType || "image/png";
+
+        if (resolvedSavePath !== null) {
+          const pngBytes = Buffer.from(imageBase64, "base64");
+          await fs.mkdir(path.dirname(resolvedSavePath), { recursive: true });
+          await fs.writeFile(resolvedSavePath, pngBytes);
+        }
+
+        const metadata = {
+          mimeType,
+          width: result.width,
+          height: result.height,
+          guiScaledWidth: result.guiScaledWidth,
+          guiScaledHeight: result.guiScaledHeight,
+          guiScale: result.guiScale,
+          screenClass: result.screenClass ?? null
+        };
+        if (resolvedSavePath !== null) {
+          metadata.savedPath = resolvedSavePath;
+        } else if (result.savedPath) {
+          metadata.savedPath = result.savedPath;
+        }
+
+        return {
+          content: [
+            {
+              type: "image",
+              data: imageBase64,
+              mimeType
+            },
+            {
+              type: "text",
+              text: JSON.stringify(metadata, null, 2)
+            }
+          ],
+          isError: false
+        };
+      }
+    },
+    {
+      name: "beacon_screen_inspect",
+      description: "Inspect the currently open Minecraft Screen object, including widgets (buttons, text boxes, sliders) and container slots.",
+      rpcMethod: "beacon/screen/inspect",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_screen_action",
+      description: "Interact with the open Minecraft Screen object (click_widget, set_text, focus_widget, click_slot, close). Guarded by R5 safety lock.",
+      rpcMethod: "beacon/screen/action",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["click_widget", "set_text", "focus_widget", "click_slot", "close"]
+          },
+          index: { type: "integer", minimum: 0 },
+          textMatch: { type: "string" },
+          focused: { type: "boolean" },
+          text: { type: "string" },
+          slotIndex: { type: "integer", minimum: 0 },
+          button: { type: "integer", minimum: 0, maximum: 2 },
+          inputType: {
+            type: "string",
+            enum: ["PICKUP", "QUICK_MOVE", "THROW", "SWAP"]
+          }
+        }
+      }
+    },
+    {
+      name: "beacon_input_mouse",
+      description: "Send synthetic mouse input (move, click, down, up, scroll, drag) in GUI-scaled or raw window coordinates. Guarded by R5 safety lock.",
+      rpcMethod: "beacon/input/mouse",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["move", "click", "down", "up", "scroll", "drag"]
+          },
+          coordMode: {
+            type: "string",
+            enum: ["gui", "window"],
+            default: "gui"
+          },
+          x: { type: "number" },
+          y: { type: "number" },
+          toX: { type: "number" },
+          toY: { type: "number" },
+          button: {
+            type: "integer",
+            minimum: 0,
+            maximum: 2,
+            default: 0,
+            description: "Mouse button index: 0=left, 1=right, 2=middle (mapped to MC 26.4 SDL3 IDs 1/3/2)."
+          },
+          modifiers: { type: "integer", default: 0 },
+          holdMs: { type: "integer", minimum: 0, maximum: 2000, default: 40 },
+          scrollX: { type: "number", default: 0 },
+          scrollY: { type: "number", default: 0 },
+          steps: { type: "integer", minimum: 1, maximum: 100, default: 10 }
+        }
+      }
+    },
+    {
+      name: "beacon_input_keyboard",
+      description: "Send synthetic keyboard input (press, release, tap, type_text) using InputConstants key names, SDL scancodes, or GLFW key codes. Guarded by R5 safety lock.",
+      rpcMethod: "beacon/input/keyboard",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["press", "release", "tap", "type_text"]
+          },
+          key: { type: ["string", "integer"] },
+          keyEncoding: {
+            type: "string",
+            enum: ["name", "sdl_scancode", "glfw"],
+            default: "name"
+          },
+          modifiers: { type: "integer", default: 0 },
+          holdMs: { type: "integer", minimum: 0, maximum: 2000, default: 40 },
+          text: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "beacon_keybindings_list",
+      description: "List registered Minecraft KeyMappings with bound keys, default keys, down state, and protection status.",
+      rpcMethod: "beacon/keybindings/list",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          filter: { type: "string" },
+          onlyModified: { type: "boolean", default: false }
+        }
+      }
+    },
+    {
+      name: "beacon_keybinding_control",
+      description: "Trigger or rebind a Minecraft KeyMapping (set_down, click, rebind). Self-protected: refuses to modify or trigger key.beacon.abort_ai.",
+      rpcMethod: "beacon/keybindings/control",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["name", "action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["name", "action"],
+        properties: {
+          name: { type: "string" },
+          action: {
+            type: "string",
+            enum: ["set_down", "click", "rebind"]
+          },
+          down: { type: "boolean" },
+          count: { type: "integer", minimum: 1, maximum: 20, default: 1 },
+          key: { type: "string" }
+        }
+      }
+    },
+
+    // =========================================================================
+    // R3 — Logs, Packet Capture, Bytecode, Chat/Commands, Fabric Events & Debug
+    // =========================================================================
+    {
+      name: "beacon_logs_read",
+      description: "Read recent Minecraft log lines from the in-memory Log4j2 ring buffer or logs/latest.log.",
+      rpcMethod: "beacon/logs/read",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          source: { type: "string", enum: ["buffer", "file"], default: "buffer" },
+          lines: { type: "integer", minimum: 1, maximum: 2000, default: 200 },
+          level: { type: "string", enum: ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"] },
+          filter: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "beacon_logs_copy",
+      description: "Copy a Minecraft log file (default latest.log) into the MCP workspace log directory with path traversal validation and SHA-256 checksum.",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          logFile: { type: "string", default: "latest.log" },
+          destDir: { type: "string", description: "Target directory inside MCP log/workspace directory (defaults to BEACON_MCP_LOG_DIR or ./beacon-logs/)." },
+          maxBytes: { type: "integer", minimum: 1, maximum: 104857600, default: 10485760 }
+        }
+      },
+      async execute(args, ipcClient, ctx) {
+        const logFile = args.logFile ?? "latest.log";
+        if (typeof logFile !== "string" || logFile.trim().length === 0) {
+          throw new IpcRpcError("INVALID_PARAMS", "logFile must be a non-empty string");
+        }
+        assertSafeRelativeLogName(logFile);
+
+        const resolvedDestDir = args.destDir !== undefined
+          ? await resolveSafePath(args.destDir, ctx.logBaseDir, "destDir")
+          : await resolveSafePath(ctx.defaultLogDir, ctx.logBaseDir, "destDir");
+
+        const rpcParams = { logFile };
+        if (args.maxBytes !== undefined) {
+          rpcParams.maxBytes = args.maxBytes;
+        }
+
+        const result = await ipcClient.callRpc("beacon/logs/copy", rpcParams);
+        const rawFileName = result.fileName || path.basename(logFile);
+        const safeFileName = assertSafeBasename(rawFileName);
+
+        if (typeof result.contentBase64 !== "string") {
+          throw new IpcRpcError("EXECUTION_ERROR", "Mod logs/copy response missing contentBase64");
+        }
+
+        const buffer = Buffer.from(result.contentBase64, "base64");
+        await fs.mkdir(resolvedDestDir, { recursive: true });
+        const destPath = await resolveSafePath(safeFileName, resolvedDestDir, "fileName");
+        await fs.writeFile(destPath, buffer);
+
+        const computedSha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+
+        return textJsonResult({
+          destPath,
+          fileName: safeFileName,
+          bytes: result.bytes ?? buffer.length,
+          sha256: result.sha256 ?? computedSha256,
+          truncated: Boolean(result.truncated)
+        });
+      }
+    },
+    {
+      name: "beacon_packet_capture",
+      description: "Control and inspect Minecraft Netty packet capture (start, stop, status, inspect, clear).",
+      rpcMethod: "beacon/packets/capture",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["start", "stop", "status", "inspect", "clear"]
+          },
+          direction: {
+            type: "string",
+            enum: ["ALL", "INBOUND", "OUTBOUND"],
+            default: "ALL"
+          },
+          filter: { type: "string" },
+          limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
+          sinceSeq: { type: "integer", minimum: 0, default: 0 }
+        }
+      }
+    },
+    {
+      name: "beacon_bytecode_export",
+      description: "Export JVM/Mixin/ClassLoader bytecode and ASM disassembly for a loaded class. Optionally writes .class / .asm.txt files into the MCP workspace.",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiredFields: ["className"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["className"],
+        properties: {
+          className: { type: "string" },
+          format: {
+            type: "string",
+            enum: ["asm_text", "base64", "both"],
+            default: "asm_text"
+          },
+          source: {
+            type: "string",
+            enum: ["auto", "live", "mixin", "classloader"],
+            default: "auto"
+          },
+          saveToMcpDir: { type: "boolean", default: false }
+        }
+      },
+      async execute(args, ipcClient, ctx) {
+        if (typeof args.className !== "string" || args.className.trim().length === 0) {
+          throw new IpcRpcError("INVALID_PARAMS", "className must be a non-empty string");
+        }
+        if (args.className.includes("..") || args.className.includes("/") || args.className.includes("\\") || args.className.includes("\0")) {
+          throw new IpcRpcError("INVALID_PARAMS", "className contains illegal path characters");
+        }
+
+        const saveToMcpDir = args.saveToMcpDir === true;
+        const requestedFormat = args.format ?? (saveToMcpDir ? "both" : "asm_text");
+
+        const result = await ipcClient.callRpc("beacon/bytecode/export", {
+          className: args.className,
+          format: requestedFormat,
+          source: args.source ?? "auto",
+          saveToMcpDir
+        });
+
+        const output = { ...result };
+        if (saveToMcpDir) {
+          const safeStem = args.className.replace(/[^a-zA-Z0-9._$-]/g, "_");
+          const safeBytecodeDir = await resolveSafePath(ctx.defaultBytecodeDir, ctx.bytecodeBaseDir, "bytecodeDir");
+          await fs.mkdir(safeBytecodeDir, { recursive: true });
+
+          if (typeof result.base64 === "string" && result.base64.length > 0) {
+            const classPath = await resolveSafePath(`${safeStem}.class`, safeBytecodeDir, "classFile");
+            await fs.writeFile(classPath, Buffer.from(result.base64, "base64"));
+            output.savedPath = classPath;
+          }
+          if (typeof result.disassembly === "string" && result.disassembly.length > 0) {
+            const asmPath = await resolveSafePath(`${safeStem}.asm.txt`, safeBytecodeDir, "asmFile");
+            await fs.writeFile(asmPath, result.disassembly, "utf8");
+            output.savedAsmPath = asmPath;
+            if (!output.savedPath) {
+              output.savedPath = asmPath;
+            }
+          }
+        }
+
+        return textJsonResult(output);
+      }
+    },
+    {
+      name: "beacon_bytecode_patch",
+      description: "Query live JVM Instrumentation capabilities or redefine/restore loaded class bytecode within JVM Instrumentation limits. Guarded by R5 safety lock.",
+      rpcMethod: "beacon/bytecode/patch",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["capabilities", "redefine", "restore"]
+          },
+          className: { type: "string" },
+          classBytesBase64: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "beacon_chat_send",
+      description: "Send a Minecraft chat message or execute a slash command and capture feedback messages within waitForFeedbackMs. Guarded by R5 safety lock.",
+      rpcMethod: "beacon/chat/send",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["message"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["message"],
+        properties: {
+          message: { type: "string" },
+          waitForFeedbackMs: { type: "integer", minimum: 0, maximum: 3000, default: 200 }
+        }
+      }
+    },
+    {
+      name: "beacon_fabric_events",
+      description: "Inspect registered Fabric API ArrayBackedEvents, handlers, phases, and live invocation trace records.",
+      rpcMethod: "beacon/events/fabric",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["list", "inspect", "trace_enable", "trace_disable", "clear_trace"]
+          },
+          filter: { type: "string" },
+          limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 }
+        }
+      }
+    },
+    {
+      name: "beacon_mixin_audit",
+      description: "Audit active SpongePowered Mixin environment, phase, configs, and target classes.",
+      rpcMethod: "beacon/debug/mixins",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_jvm_inspect",
+      description: "Inspect JVM memory pools, threads/stack tops, or GC summary (with sensitive properties redacted).",
+      rpcMethod: "beacon/debug/jvm",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["summary", "threads", "gc"]
+          }
+        }
+      }
+    },
+    {
+      name: "beacon_options_control",
+      description: "Get or set safe Minecraft testing options (pauseOnLostFocus, fov, renderDistance, guiScale, gamma, maxFps, hideGui). Routes 'get' as READ_ONLY and 'set' as MUTATING.",
+      annotations: { readOnlyHint: false },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["get", "set"]
+          },
+          options: {
+            type: "object",
+            additionalProperties: true,
+            description: "Key-value map of options to set when action is 'set'."
+          }
+        }
+      },
+      resolveRpcMethod(args) {
+        if (args.action === "get") {
+          return "beacon/debug/options/get";
+        }
+        if (args.action === "set") {
+          return "beacon/debug/options/set";
+        }
+        throw new IpcRpcError("INVALID_PARAMS", `Invalid options action '${args.action}'. Expected 'get' or 'set'.`);
+      },
+      buildParams(args) {
+        if (args.action === "get") {
+          return {};
+        }
+        if (!args.options || typeof args.options !== "object" || Array.isArray(args.options)) {
+          throw new IpcRpcError("INVALID_PARAMS", "options object is required when action is 'set'");
+        }
+        return { options: args.options };
+      }
+    },
+
+    // =========================================================================
+    // R4 — Server List, Server Connection & Soft-Integrations
+    // =========================================================================
+    {
+      name: "beacon_servers_list",
+      description: "List saved Minecraft multiplayer servers from servers.dat.",
+      rpcMethod: "beacon/servers/list",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_server_connect",
+      description: "Connect to a multiplayer server by address or serverIndex (optionally requesting a ViaFabricPlus target version), cancel connecting, or disconnect. Guarded by R5 safety lock.",
+      rpcMethod: "beacon/servers/connect",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["connect", "disconnect", "cancel"]
+          },
+          address: { type: "string" },
+          serverIndex: { type: "integer", minimum: 0 },
+          name: { type: "string" },
+          viaVersion: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "beacon_integrations_status",
+      description: "Query availability and adapter status for soft-integrated mods (AccountSwitch and ViaFabricPlus).",
+      rpcMethod: "beacon/integrations/status",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_account_list",
+      description: "Get the active Minecraft account plus saved accounts from AccountSwitch if available.",
+      rpcMethod: "beacon/account/list",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_account_switch",
+      description: "Switch active Minecraft account via AccountSwitch soft-integration (returns MOD_NOT_AVAILABLE if absent). Guarded by R5 safety lock.",
+      rpcMethod: "beacon/account/switch",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["identifier"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["identifier"],
+        properties: {
+          identifier: { type: "string" },
+          offline: { type: "boolean" }
+        }
+      }
+    },
+    {
+      name: "beacon_via_versions",
+      description: "List supported ViaFabricPlus protocol versions and current target version (gracefully reports availability when absent).",
+      rpcMethod: "beacon/via/versions",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_via_set_version",
+      description: "Set target protocol version in ViaFabricPlus soft-integration (returns MOD_NOT_AVAILABLE if absent). Guarded by R5 safety lock.",
+      rpcMethod: "beacon/via/set_version",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["version"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["version"],
+        properties: {
+          version: { type: "string" }
+        }
+      }
+    },
+
+    // =========================================================================
+    // R5 — Player Anti-Interference Safety & Control Sessions
+    // =========================================================================
+    {
+      name: "beacon_safety_status",
+      description: "Get current R5 safety state: whether AI control is aborted, inputBlocked status, active action/session, and abort keybinding.",
+      rpcMethod: "beacon/safety/status",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {}
+      }
+    },
+    {
+      name: "beacon_control_session",
+      description: "Manage a continuous AI control session (begin, end, heartbeat) keeping the R5 anti-interference overlay and player input lock active across multiple steps.",
+      rpcMethod: "beacon/safety/session",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["begin", "end", "heartbeat"]
+          },
+          label: { type: "string" },
+          ttlMs: { type: "integer", minimum: 1000, maximum: 30000, default: 15000 },
+          sessionId: { type: "string" }
+        }
+      }
+    }
+  ];
+}
+
+function normalizeArgs(rawArgs) {
+  if (rawArgs === undefined || rawArgs === null) {
+    return {};
+  }
+  if (typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+    throw new IpcRpcError("INVALID_PARAMS", "Tool arguments must be a JSON object");
+  }
+  return rawArgs;
+}
+
+function validateRequiredAndTypes(tool, args) {
+  const required = tool.requiredFields ?? tool.inputSchema?.required ?? [];
+  for (const field of required) {
+    if (args[field] === undefined || args[field] === null || args[field] === "") {
+      throw new IpcRpcError("INVALID_PARAMS", `Missing required parameter '${field}' for tool '${tool.name}'`, {
+        tool: tool.name,
+        missingField: field
+      });
+    }
+  }
+
+  const props = tool.inputSchema?.properties ?? {};
+  for (const [key, value] of Object.entries(args)) {
+    if (value === undefined) {
+      continue;
+    }
+    const schema = props[key];
+    if (!schema && tool.inputSchema?.additionalProperties === false) {
+      throw new IpcRpcError("INVALID_PARAMS", `Unknown parameter '${key}' for tool '${tool.name}'`, {
+        tool: tool.name,
+        unknownField: key
+      });
+    }
+    if (!schema) {
+      continue;
+    }
+
+    if (schema.type !== undefined) {
+      const allowedTypes = Array.isArray(schema.type) ? schema.type : [schema.type];
+      const matchesType = allowedTypes.some((expectedType) => matchesJsonSchemaType(value, expectedType));
+      if (!matchesType) {
+        throw new IpcRpcError(
+          "INVALID_PARAMS",
+          `Invalid type for '${key}' in tool '${tool.name}': expected ${allowedTypes.join(" | ")}`,
+          { tool: tool.name, field: key, expectedType: schema.type, actualType: describeValueType(value) }
+        );
+      }
+    }
+
+    if (schema.enum && !schema.enum.includes(value)) {
+      throw new IpcRpcError(
+        "INVALID_PARAMS",
+        `Invalid value for '${key}' in tool '${tool.name}': expected one of [${schema.enum.join(", ")}]`,
+        { tool: tool.name, field: key, value, allowed: schema.enum }
+      );
+    }
+
+    if (typeof value === "number") {
+      if (typeof schema.minimum === "number" && value < schema.minimum) {
+        throw new IpcRpcError(
+          "INVALID_PARAMS",
+          `Value for '${key}' in tool '${tool.name}' (${value}) is below minimum ${schema.minimum}`,
+          { tool: tool.name, field: key, value, minimum: schema.minimum }
+        );
+      }
+      if (typeof schema.maximum === "number" && value > schema.maximum) {
+        throw new IpcRpcError(
+          "INVALID_PARAMS",
+          `Value for '${key}' in tool '${tool.name}' (${value}) exceeds maximum ${schema.maximum}`,
+          { tool: tool.name, field: key, value, maximum: schema.maximum }
+        );
+      }
+    }
+  }
+}
+
+function matchesJsonSchemaType(value, expectedType) {
+  switch (expectedType) {
+    case "string":
+      return typeof value === "string";
+    case "boolean":
+      return typeof value === "boolean";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "array":
+      return Array.isArray(value);
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+function describeValueType(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+async function canonicalizePathWithMissing(targetPath, depth = 0) {
+  if (depth > 16) {
+    throw new IpcRpcError("INVALID_PARAMS", `Too many symlink levels resolving '${targetPath}'`);
+  }
+
+  let probe = path.resolve(targetPath);
+  const trailing = [];
+
+  while (true) {
+    try {
+      const stat = await fs.lstat(probe);
+      if (stat.isSymbolicLink()) {
+        try {
+          const real = await fs.realpath(probe);
+          return path.resolve(real, ...trailing.reverse());
+        } catch (err) {
+          if (err?.code === "ENOENT") {
+            const linkTarget = await fs.readlink(probe);
+            const resolvedLink = path.resolve(path.dirname(probe), linkTarget);
+            const canonicalLink = await canonicalizePathWithMissing(resolvedLink, depth + 1);
+            return path.resolve(canonicalLink, ...trailing.reverse());
+          }
+          throw err;
+        }
+      }
+      const real = await fs.realpath(probe);
+      return path.resolve(real, ...trailing.reverse());
+    } catch (err) {
+      if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") {
+        throw err;
+      }
+      const parent = path.dirname(probe);
+      if (parent === probe) {
+        return path.resolve(probe, ...trailing.reverse());
+      }
+      trailing.push(path.basename(probe));
+      probe = parent;
+    }
+  }
+}
+
+export async function resolveSafePath(userPath, baseDir, fieldName = "path") {
+  if (typeof userPath !== "string" || userPath.trim().length === 0) {
+    throw new IpcRpcError("INVALID_PARAMS", `${fieldName} must be a non-empty string`);
+  }
+  if (userPath.includes("\0")) {
+    throw new IpcRpcError("INVALID_PARAMS", `${fieldName} contains null byte`);
+  }
+
+  const segments = userPath.split(/[\\/]+/);
+  if (segments.includes("..")) {
+    throw new IpcRpcError("INVALID_PARAMS", `${fieldName} must not contain '..' path traversal segments`, {
+      field: fieldName,
+      path: userPath
+    });
+  }
+
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, userPath);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new IpcRpcError(
+      "INVALID_PARAMS",
+      `${fieldName} resolves outside allowed directory '${resolvedBase}'`,
+      { field: fieldName, path: userPath, allowedBase: resolvedBase }
+    );
+  }
+
+  const canonicalBase = await canonicalizePathWithMissing(resolvedBase);
+  const canonicalTarget = await canonicalizePathWithMissing(resolvedTarget);
+  const canonicalRel = path.relative(canonicalBase, canonicalTarget);
+
+  if (canonicalRel === ".." || canonicalRel.startsWith(`..${path.sep}`) || path.isAbsolute(canonicalRel)) {
+    throw new IpcRpcError(
+      "INVALID_PARAMS",
+      `${fieldName} resolves via symlink outside allowed directory '${canonicalBase}'`,
+      { field: fieldName, path: userPath, allowedBase: canonicalBase }
+    );
+  }
+
+  return canonicalTarget;
+}
+
+function assertSafeRelativeLogName(logFile) {
+  if (logFile.includes("\0") || logFile.includes("..") || path.isAbsolute(logFile) || logFile.startsWith("/") || logFile.startsWith("\\")) {
+    throw new IpcRpcError("INVALID_PARAMS", `Invalid logFile '${logFile}': must be a relative path inside logs directory`, {
+      field: "logFile",
+      logFile
+    });
+  }
+}
+
+function assertSafeBasename(fileName) {
+  if (typeof fileName !== "string" || fileName.length === 0) {
+    throw new IpcRpcError("EXECUTION_ERROR", "Invalid fileName returned by mod");
+  }
+  const base = path.basename(fileName);
+  if (base !== fileName || base === "." || base === ".." || fileName.includes("/") || fileName.includes("\\") || fileName.includes("\0")) {
+    throw new IpcRpcError("INVALID_PARAMS", `Unsafe fileName '${fileName}' returned by mod`);
+  }
+  return base;
+}
+
+function textJsonResult(data) {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(data, null, 2)
+      }
+    ],
+    isError: false
+  };
+}

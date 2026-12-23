@@ -1,0 +1,12 @@
+{
+  "key.category.beacon.beacon": "Beacon MCP",
+  "key.beacon.abort_ai": "Abort / Unlock AI Control",
+  "beacon.overlay.active.title": "AI CONTROL ACTIVE — INPUT LOCKED",
+  "beacon.overlay.active.action": "Action: %s",
+  "beacon.overlay.active.hint": "Press [%s] or run /beacon abort to stop AI control",
+  "beacon.overlay.aborted.pill": "AI CONTROL ABORTED (%s) — Press [%s] or /beacon unlock",
+  "beacon.command.status": "Beacon IPC: %s | Safety: aborted=%s, inputBlocked=%s, active=%s",
+  "beacon.command.aborted": "AI control aborted. Press [%s] or run /beacon unlock to re-enable.",
+  "beacon.command.unlocked": "AI control unlocked.",
+  "beacon.command.ipc": "Beacon IPC listening on http://%s:%s (auth=%s)"
+}

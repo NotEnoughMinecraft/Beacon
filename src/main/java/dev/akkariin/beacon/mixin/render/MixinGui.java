@@ -1,0 +1,35 @@
+package dev.akkariin.beacon.mixin.render;
+
+import com.llamalad7.mixinextras.sugar.Local;
+import dev.akkariin.beacon.service.ui.SafetyOverlayRenderer;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * Renders the R5 safety anti-interference overlay on top of HUD, screens, overlays, and toasts,
+ * even when {@code options.hideGui == true} (F1), while respecting per-frame screenshot suppression.
+ */
+@Mixin(Gui.class)
+public class MixinGui {
+
+    @Inject(method = "extractRenderState", at = @At("HEAD"))
+    private void beacon$onExtractHead(DeltaTracker deltaTracker, boolean showHud, boolean showGui, CallbackInfo ci) {
+        SafetyOverlayRenderer.onBeforeGuiExtract();
+    }
+
+    @Inject(method = "extractRenderState", at = @At("TAIL"))
+    private void beacon$onExtractTail(
+            DeltaTracker deltaTracker,
+            boolean showHud,
+            boolean showGui,
+            CallbackInfo ci,
+            @Local GuiGraphicsExtractor graphics
+    ) {
+        SafetyOverlayRenderer.renderFromGui(graphics);
+    }
+}

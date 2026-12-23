@@ -1,0 +1,12 @@
+{
+  "key.category.beacon.beacon": "Beacon MCP",
+  "key.beacon.abort_ai": "中止 / 解锁 AI 控制",
+  "beacon.overlay.active.title": "AI 控制进行中 — 本地输入已锁定",
+  "beacon.overlay.active.action": "当前操作: %s",
+  "beacon.overlay.active.hint": "按 [%s] 或执行 /beacon abort 以中止 AI 控制",
+  "beacon.overlay.aborted.pill": "AI 控制已中止 (%s) — 按 [%s] 或执行 /beacon unlock 解除",
+  "beacon.command.status": "Beacon IPC: %s | 安全状态: aborted=%s, inputBlocked=%s, active=%s",
+  "beacon.command.aborted": "已中止 AI 控制。按 [%s] 或执行 /beacon unlock 重新允许控制。",
+  "beacon.command.unlocked": "已解除 AI 控制限制。",
+  "beacon.command.ipc": "Beacon IPC 监听地址 http://%s:%s (auth=%s)"
+}
