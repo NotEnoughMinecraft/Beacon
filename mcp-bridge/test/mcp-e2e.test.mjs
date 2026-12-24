@@ -45,6 +45,7 @@ const EXPECTED_TOOLS = [
   "beacon_bytecode_patch",
   "beacon_chat_send",
   "beacon_chat_read",
+  "beacon_command_complete",
   "beacon_fabric_events",
   "beacon_mixin_audit",
   "beacon_jvm_inspect",
@@ -451,6 +452,26 @@ describe("Beacon MCP Bridge E2E", () => {
             return { ok: true, result: { count: 1, blocks: [{ x: 0, y: 64, z: 0, blockId: "minecraft:stone" }] } };
           case "beacon/chat/read":
             return { ok: true, result: { latestSeq: 1, returned: 0, messages: [] } };
+          case "beacon/commands/complete":
+            return {
+              ok: true,
+              result: {
+                input: params.input,
+                cursor: params.cursor ?? params.input.length,
+                queryInput: params.input.slice(0, params.cursor ?? params.input.length),
+                source: params.source ?? "auto",
+                effectiveSource: params.source === "server" ? "server" : "client",
+                serverQueried: params.source === "server",
+                serverQuerySkipped: false,
+                timedOut: false,
+                range: { start: 1, end: 3 },
+                total: 1,
+                returned: 1,
+                truncated: false,
+                suggestions: [{ text: "beacon", apply: "/beacon" }],
+                usage: []
+              }
+            };
           case "beacon/bytecode/export":
             return {
               ok: true,
@@ -701,6 +722,35 @@ describe("Beacon MCP Bridge E2E", () => {
         arguments: { limit: 10 }
       });
       assert.equal(chatReadRes.result.isError, false);
+
+      // 8. beacon_command_complete (including empty input "" and parameter forwarding/validation)
+      const cmdEmptyRes = await client.request("tools/call", {
+        name: "beacon_command_complete",
+        arguments: { input: "" }
+      });
+      assert.equal(cmdEmptyRes.result.isError, false);
+      assert.equal(JSON.parse(cmdEmptyRes.result.content[0].text).suggestions[0].text, "beacon");
+
+      const cmdOptsRes = await client.request("tools/call", {
+        name: "beacon_command_complete",
+        arguments: { input: "/be extra", cursor: 3, source: "server", limit: 25, timeoutMs: 3000 }
+      });
+      assert.equal(cmdOptsRes.result.isError, false);
+      const cmdOptsPayload = JSON.parse(cmdOptsRes.result.content[0].text);
+      assert.equal(cmdOptsPayload.effectiveSource, "server");
+      assert.equal(cmdOptsPayload.queryInput, "/be");
+      const lastCmdRpc = rpcCalls.findLast((c) => c.method === "beacon/commands/complete");
+      assert.equal(lastCmdRpc.params.cursor, 3);
+      assert.equal(lastCmdRpc.params.source, "server");
+      assert.equal(lastCmdRpc.params.limit, 25);
+      assert.equal(lastCmdRpc.params.timeoutMs, 3000);
+
+      const badCmdSource = await client.request("tools/call", {
+        name: "beacon_command_complete",
+        arguments: { input: "/", source: "invalid" }
+      });
+      assert.equal(badCmdSource.result.isError, true);
+      assert.equal(JSON.parse(badCmdSource.result.content[0].text).code, "INVALID_PARAMS");
     } finally {
       await client.close();
       await mockServer.close();
@@ -1156,6 +1206,23 @@ describe("Beacon MCP Bridge E2E", () => {
         if (method === "beacon/runtime/set") {
           return { ok: true, result: { released: true } };
         }
+        if (method === "beacon/commands/complete") {
+          return {
+            ok: true,
+            result: {
+              input: params.input,
+              cursor: params.cursor ?? params.input.length,
+              queryInput: params.input,
+              source: params.source ?? "auto",
+              effectiveSource: "client",
+              total: 1,
+              returned: 1,
+              truncated: false,
+              suggestions: [{ text: "status", apply: "/beacon status" }],
+              usage: []
+            }
+          };
+        }
         return undefined;
       }
     });
@@ -1188,7 +1255,7 @@ describe("Beacon MCP Bridge E2E", () => {
         name: "beacon_eval",
         arguments: {
           sources: ["player", "inventory"],
-          expr: "{ d: dist(player.pos, [0, 64, 0]), logs: inventory.slots[0].count, aim: anglesTo(player.pos, [3, 64, 14]) }"
+          expr: "{ d: dist(player.pos, [0, 64, 0]), logs: inventory.slots[0].count, aim: anglesTo(player.pos, [3, 64, 14]), cmd: (await beacon.commandComplete('/beacon ')).suggestions[0].text }"
         }
       });
       assert.equal(evalRes.result.isError, false);
@@ -1197,7 +1264,8 @@ describe("Beacon MCP Bridge E2E", () => {
       assert.equal(evalPayload.result.d, 5);
       assert.equal(evalPayload.result.logs, 6);
       assert.equal(evalPayload.result.aim.yaw, 0);
-      assert.equal(evalPayload.stats.toolCalls, 1);
+      assert.equal(evalPayload.result.cmd, "status");
+      assert.equal(evalPayload.stats.toolCalls, 2);
 
       // 3. beacon_eval rejects mutating tools, action-gated setters, recursive calls, and dynamic imports/env
       const evalMut = await client.request("tools/call", {

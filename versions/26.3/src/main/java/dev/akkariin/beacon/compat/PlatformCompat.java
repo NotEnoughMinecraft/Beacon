@@ -1,5 +1,9 @@
 package dev.akkariin.beacon.compat;
 
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.ParseResults;
+import com.mojang.brigadier.StringReader;
+import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
@@ -13,6 +17,7 @@ import dev.akkariin.beacon.ipc.RpcException;
 import dev.akkariin.beacon.mixin.compat.AbstractContainerScreenAccessor;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import dev.akkariin.beacon.service.debug.CommandCompletionService;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.KeyboardHandler;
 import net.minecraft.client.Minecraft;
@@ -27,6 +32,8 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.ClientSuggestionProvider;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.network.chat.Component;
@@ -40,6 +47,8 @@ import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.levelgen.WorldDimensions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -262,5 +271,27 @@ public final class PlatformCompat implements BeaconCompat {
         return packet.unsignedContent()
                 .map(Component::getString)
                 .orElseGet(() -> packet.body() != null ? packet.body().content() : "");
+    }
+
+    @Override
+    public CommandCompletionResult computeLocalCommandSuggestions(
+            ClientPacketListener connection,
+            String queryInput,
+            int cursor,
+            boolean includeUsage
+    ) {
+        CommandDispatcher<ClientSuggestionProvider> dispatcher = connection.getCommands();
+        ClientSuggestionProvider provider = connection.getSuggestionsProvider();
+        StringReader reader = new StringReader(queryInput);
+        if (reader.canRead() && reader.peek() == '/') {
+            reader.skip();
+        }
+        ParseResults<ClientSuggestionProvider> parseResults = dispatcher.parse(reader, provider);
+        CompletableFuture<Suggestions> future = dispatcher.getCompletionSuggestions(parseResults, cursor);
+        List<String> usage = includeUsage
+                ? CommandCompletionService.extractUsage(parseResults, cursor, node -> dispatcher.getSmartUsage(node, provider))
+                : List.of();
+        String parseError = includeUsage ? CommandCompletionService.extractParseError(parseResults) : null;
+        return new CommandCompletionResult(future, usage, parseError);
     }
 }

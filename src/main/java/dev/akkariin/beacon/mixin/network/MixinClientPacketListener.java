@@ -2,8 +2,10 @@ package dev.akkariin.beacon.mixin.network;
 
 import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.service.debug.ChatService;
+import dev.akkariin.beacon.service.debug.CommandCompletionService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.network.protocol.game.ClientboundCommandSuggestionsPacket;
 import net.minecraft.network.protocol.game.ClientboundDisguisedChatPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerChatPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
@@ -13,10 +15,21 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Captures incoming system, player, and disguised chat packets for {@link ChatService}.
+ * Captures incoming system, player, and disguised chat packets for {@link ChatService}
+ * and intercepts Beacon-owned command completion packets for {@link CommandCompletionService}.
  */
 @Mixin(ClientPacketListener.class)
 public abstract class MixinClientPacketListener {
+
+    @Inject(method = "handleCommandSuggestions", at = @At("HEAD"), cancellable = true, order = 500)
+    private void beacon$onHandleCommandSuggestions(ClientboundCommandSuggestionsPacket packet, CallbackInfo ci) {
+        if (packet == null || !Minecraft.getInstance().isSameThread()) {
+            return;
+        }
+        if (CommandCompletionService.completePendingStatic(packet.id(), packet.toSuggestions())) {
+            ci.cancel();
+        }
+    }
 
     @Inject(method = "handleSystemChat", at = @At("HEAD"), order = 500)
     private void beacon$onHandleSystemChat(ClientboundSystemChatPacket packet, CallbackInfo ci) {

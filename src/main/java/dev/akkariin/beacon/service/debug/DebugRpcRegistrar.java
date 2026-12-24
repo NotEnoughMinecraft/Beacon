@@ -15,6 +15,7 @@ public final class DebugRpcRegistrar {
     private final PacketCaptureService packetCaptureService;
     private final BytecodeService bytecodeService;
     private final ChatService chatService;
+    private final CommandCompletionService commandCompletionService;
     private final FabricEventService fabricEventService;
     private final MixinAuditService mixinAuditService;
     private final JvmInspectService jvmInspectService;
@@ -26,6 +27,7 @@ public final class DebugRpcRegistrar {
                 PacketCaptureService.getInstance(),
                 new BytecodeService(),
                 ChatService.getInstance(),
+                CommandCompletionService.getInstance(),
                 FabricEventService.getInstance(),
                 new MixinAuditService(),
                 new JvmInspectService(),
@@ -43,10 +45,35 @@ public final class DebugRpcRegistrar {
             JvmInspectService jvmInspectService,
             OptionsDebugService optionsDebugService
     ) {
+        this(
+                logService,
+                packetCaptureService,
+                bytecodeService,
+                chatService,
+                CommandCompletionService.getInstance(),
+                fabricEventService,
+                mixinAuditService,
+                jvmInspectService,
+                optionsDebugService
+        );
+    }
+
+    public DebugRpcRegistrar(
+            LogService logService,
+            PacketCaptureService packetCaptureService,
+            BytecodeService bytecodeService,
+            ChatService chatService,
+            CommandCompletionService commandCompletionService,
+            FabricEventService fabricEventService,
+            MixinAuditService mixinAuditService,
+            JvmInspectService jvmInspectService,
+            OptionsDebugService optionsDebugService
+    ) {
         this.logService = Objects.requireNonNull(logService, "logService");
         this.packetCaptureService = Objects.requireNonNull(packetCaptureService, "packetCaptureService");
         this.bytecodeService = Objects.requireNonNull(bytecodeService, "bytecodeService");
         this.chatService = Objects.requireNonNull(chatService, "chatService");
+        this.commandCompletionService = Objects.requireNonNull(commandCompletionService, "commandCompletionService");
         this.fabricEventService = Objects.requireNonNull(fabricEventService, "fabricEventService");
         this.mixinAuditService = Objects.requireNonNull(mixinAuditService, "mixinAuditService");
         this.jvmInspectService = Objects.requireNonNull(jvmInspectService, "jvmInspectService");
@@ -68,6 +95,8 @@ public final class DebugRpcRegistrar {
         dispatcher.register("beacon/chat/send", ControlMode.MUTATING,
                 ctx -> chatService.send(ctx).thenApply(o -> (JsonElement) o));
         dispatcher.registerSync("beacon/chat/read", ControlMode.READ_ONLY, chatService::read);
+        dispatcher.register("beacon/commands/complete", ControlMode.READ_ONLY,
+                ctx -> commandCompletionService.complete(ctx).thenApply(o -> (JsonElement) o));
         dispatcher.registerSync("beacon/events/fabric", ControlMode.READ_ONLY, fabricEventService::handleRpc);
         dispatcher.registerSync("beacon/debug/mixins", ControlMode.READ_ONLY, ctx -> mixinAuditService.audit());
         dispatcher.registerSync("beacon/debug/jvm", ControlMode.READ_ONLY, jvmInspectService::handle);

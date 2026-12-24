@@ -4,6 +4,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import net.fabricmc.loader.api.FabricLoader;
+import com.mojang.brigadier.suggestion.Suggestions;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.KeyboardHandler;
 import net.minecraft.client.Minecraft;
@@ -17,6 +18,7 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.network.protocol.game.ClientboundPlayerChatPacket;
@@ -24,6 +26,8 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.level.levelgen.WorldDimensions;
 
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -151,4 +155,18 @@ public interface BeaconCompat {
     WorldDimensions createAutoTestWorldDimensions(HolderLookup.Provider registries);
 
     String extractPlayerChatText(ClientboundPlayerChatPacket packet);
+
+    record CommandCompletionResult(
+            CompletableFuture<Suggestions> suggestionsFuture,
+            List<String> usage,
+            String parseError
+    ) {
+    }
+
+    CommandCompletionResult computeLocalCommandSuggestions(
+            ClientPacketListener connection,
+            String queryInput,
+            int cursor,
+            boolean includeUsage
+    );
 }

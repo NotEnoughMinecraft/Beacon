@@ -21,7 +21,8 @@
     "network.MixinClientPacketListener",
     "compat.MixinGameRenderer",
     "compat.MixinGui",
-    "compat.AbstractContainerScreenAccessor"
+    "compat.AbstractContainerScreenAccessor",
+    "compat.MixinClientSuggestionProvider"
   ],
   "injectors": {
     "defaultRequire": 1

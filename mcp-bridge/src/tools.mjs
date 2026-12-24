@@ -903,6 +903,43 @@ function buildToolDefinitions() {
       }
     },
     {
+      name: "beacon_command_complete",
+      description: "Query Minecraft command completions, applied text, tooltips, and smart usage hints for a partial or empty command (leading '/' optional). Supports source='auto' (client Brigadier tree including Fabric client commands + isolated ASK_SERVER queries), 'client' (local only, zero packets), and 'server' (direct ServerboundCommandSuggestionPacket query). Does not interfere with the player's open chat suggestions.",
+      rpcMethod: "beacon/commands/complete",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      allowEmptyRequiredFields: ["input"],
+      resolveCallOptions(args) {
+        const waitMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : 2000;
+        return { rpcTimeoutMs: Math.max(10000, Math.min(10000, waitMs) + 5000) };
+      },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["input"],
+        properties: {
+          input: {
+            type: "string",
+            description: "Command text to complete (leading '/' optional; use '/' or '' to list root commands)."
+          },
+          cursor: {
+            type: "integer",
+            minimum: 0,
+            description: "Optional cursor index within input (defaults to input.length)."
+          },
+          source: {
+            type: "string",
+            enum: ["auto", "client", "server"],
+            default: "auto",
+            description: "Completion source: 'auto' (client tree + isolated ASK_SERVER), 'client' (local only), or 'server' (direct server suggestion packet)."
+          },
+          includeUsage: { type: "boolean", default: true },
+          includeTooltips: { type: "boolean", default: true },
+          limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+          timeoutMs: { type: "integer", minimum: 100, maximum: 10000, default: 2000 }
+        }
+      }
+    },
+    {
       name: "beacon_fabric_events",
       description: "Inspect registered Fabric API ArrayBackedEvents, handlers, phases, and live invocation trace records.",
       rpcMethod: "beacon/events/fabric",
@@ -1324,8 +1361,9 @@ function normalizeArgs(rawArgs) {
 
 function validateRequiredAndTypes(tool, args) {
   const required = tool.requiredFields ?? tool.inputSchema?.required ?? [];
+  const allowEmpty = new Set(tool.allowEmptyRequiredFields ?? []);
   for (const field of required) {
-    if (args[field] === undefined || args[field] === null || args[field] === "") {
+    if (args[field] === undefined || args[field] === null || (!allowEmpty.has(field) && args[field] === "")) {
       throw new IpcRpcError("INVALID_PARAMS", `Missing required parameter '${field}' for tool '${tool.name}'`, {
         tool: tool.name,
         missingField: field

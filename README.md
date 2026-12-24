@@ -136,6 +136,7 @@ Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly r
 - `beacon_bytecode_patch` (`MUTATING`): `capabilities`, `redefine`, `restore` via `BeaconAgent`
 - `beacon_chat_send` (`MUTATING`): Send chat or `/command` and collect async feedback
 - `beacon_chat_read` (`READ_ONLY`): Read recent incoming chat and system messages from the ring buffer
+- `beacon_command_complete` (`READ_ONLY`): Query command completions, applied text, tooltips, and smart usage hints (`source: "auto" | "client" | "server"`; isolated from the player's open chat box)
 - `beacon_fabric_events` (`READ_ONLY`): `list`, `inspect`, `trace_enable`, `trace_disable`, `clear_trace` Fabric `ArrayBackedEvent`s
 - `beacon_mixin_audit` (`READ_ONLY`): Inspect active Mixin environment, configs, and target classes
 - `beacon_jvm_inspect` (`READ_ONLY`): `summary`, `threads`, `gc` (with sensitive properties redacted)

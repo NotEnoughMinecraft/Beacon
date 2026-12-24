@@ -578,6 +578,44 @@ public final class BeaconAutoValidator {
             assertEquals("command", res.get("type").getAsString(), "expected command type");
         });
 
+        runCheck("R3 beacon/commands/complete", passed, failed, () -> {
+            JsonObject rootParams = new JsonObject();
+            rootParams.addProperty("input", "/");
+            rootParams.addProperty("limit", 200);
+            JsonObject rootRes = callSuccess(http, baseUrl, token, seq, "beacon/commands/complete", rootParams);
+            assertTrue(rootRes.get("total").getAsInt() > 0, "expected root command completions");
+            assertEquals("client", rootRes.get("effectiveSource").getAsString(), "expected client source");
+
+            JsonObject beaconParams = new JsonObject();
+            beaconParams.addProperty("input", "/beacon ");
+            beaconParams.addProperty("source", "client");
+            JsonObject beaconRes = callSuccess(http, baseUrl, token, seq, "beacon/commands/complete", beaconParams);
+            assertTrue(beaconRes.get("total").getAsInt() >= 5, "expected /beacon subcommands");
+            boolean hasStatus = false;
+            for (JsonElement el : beaconRes.getAsJsonArray("suggestions")) {
+                if ("status".equals(el.getAsJsonObject().get("text").getAsString())) {
+                    hasStatus = true;
+                    assertEquals("/beacon status", el.getAsJsonObject().get("apply").getAsString(), "applied text");
+                    break;
+                }
+            }
+            assertTrue(hasStatus, "expected 'status' in /beacon completions");
+
+            JsonObject gmParams = new JsonObject();
+            gmParams.addProperty("input", "/gamemode cr");
+            JsonObject gmRes = callSuccess(http, baseUrl, token, seq, "beacon/commands/complete", gmParams);
+            assertTrue(gmRes.getAsJsonArray("suggestions").size() > 0, "expected /gamemode cr completion");
+            assertEquals("creative", gmRes.getAsJsonArray("suggestions").get(0).getAsJsonObject().get("text").getAsString(),
+                    "expected creative suggestion");
+
+            JsonObject badCursor = new JsonObject();
+            badCursor.addProperty("input", "/be");
+            badCursor.addProperty("cursor", 99);
+            JsonObject err = callError(http, baseUrl, token, seq, "beacon/commands/complete", badCursor);
+            assertEquals(RpcErrorCode.INVALID_PARAMS.name(), err.get("code").getAsString(),
+                    "expected INVALID_PARAMS for out-of-bounds cursor");
+        });
+
         runCheck("R3 beacon/events/fabric", passed, failed, () -> {
             JsonObject list = new JsonObject();
             list.addProperty("action", "list");

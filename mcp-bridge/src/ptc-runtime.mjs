@@ -29,6 +29,7 @@ const STRICT_READ_ONLY_TOOLS = new Set([
   "beacon_packet_capture",
   "beacon_bytecode_export",
   "beacon_chat_read",
+  "beacon_command_complete",
   "beacon_fabric_events",
   "beacon_mixin_audit",
   "beacon_jvm_inspect",
@@ -307,6 +308,10 @@ function buildBeaconApi(mode) {
     logs: (args = {}) => rpcCall("beacon_logs_read", args),
     packets: (args = {}) => rpcCall("beacon_packet_capture", args),
     chatRead: (args = {}) => rpcCall("beacon_chat_read", args),
+    commandComplete: (argsOrInput = {}) => rpcCall(
+      "beacon_command_complete",
+      typeof argsOrInput === "string" ? { input: argsOrInput } : (argsOrInput || {})
+    ),
     fabricEvents: (args) => rpcCall("beacon_fabric_events", args),
     mixinAudit: () => rpcCall("beacon_mixin_audit", {}),
     jvmInspect: (args) => rpcCall("beacon_jvm_inspect", args),
