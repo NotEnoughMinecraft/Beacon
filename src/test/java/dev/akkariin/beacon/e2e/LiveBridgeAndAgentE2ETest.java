@@ -39,7 +39,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
@@ -405,17 +404,14 @@ class LiveBridgeAndAgentE2ETest {
     }
 
     private static Path resolveMcpBridgeDir() {
-        List<Path> candidates = List.of(
-                Path.of("mcp-bridge"),
-                Path.of("..", "..", "mcp-bridge"),
-                Path.of("/media/akkariin/disk1/Minecraft/Beacon/mcp-bridge")
-        );
-        for (Path candidate : candidates) {
+        Path current = Path.of("").toAbsolutePath().normalize();
+        for (Path dir = current; dir != null; dir = dir.getParent()) {
+            Path candidate = dir.resolve("mcp-bridge");
             if (Files.isRegularFile(candidate.resolve("src").resolve("index.mjs"))) {
-                return candidate.toAbsolutePath().normalize();
+                return candidate;
             }
         }
-        return Path.of("/media/akkariin/disk1/Minecraft/Beacon/mcp-bridge");
+        return current.resolve("mcp-bridge");
     }
 
     private static byte[] patchReturnIntMethod(byte[] origBytes, String methodName, int newReturnValue) {
