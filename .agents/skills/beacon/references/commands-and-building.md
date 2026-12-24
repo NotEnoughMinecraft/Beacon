@@ -1,10 +1,3 @@
----
-name: beacon-commands-and-building
-description: >-
-  Use when running Minecraft slash commands, querying world data, modifying terrain,
-  or building structures in-world through Beacon.
----
-
 # 命令执行与建造前检查
 
 由 Agent 自行决定使用哪些工具执行查询、命令或建造；动手前需完成以下检查。

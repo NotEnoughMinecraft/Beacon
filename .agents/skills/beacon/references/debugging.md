@@ -1,10 +1,3 @@
----
-name: beacon-debugging
-description: >-
-  Use when diagnosing Minecraft client issues, crashes, Fabric events, Mixins, network
-  packets, chat output, JVM state, options, or class bytecode through Beacon.
----
-
 # 调试与诊断前检查
 
 由 Agent 自行决定使用哪些只读观察、追踪、导出或修改工具；排查前需完成以下检查。

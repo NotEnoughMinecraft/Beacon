@@ -1,10 +1,3 @@
----
-name: beacon-dev-and-release
-description: >-
-  Use when modifying, extending, refactoring, testing, or documenting the Beacon
-  repository itself (Fabric mod, multi-version compat layers, MCP bridge, or docs).
----
-
 # Beacon 仓库开发与变更检查
 
 由 Agent 自行决定实现方式与验证命令顺序；修改与提交前需完成以下检查。

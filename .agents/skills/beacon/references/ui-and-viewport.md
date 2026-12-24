@@ -1,10 +1,3 @@
----
-name: beacon-ui-and-viewport
-description: >-
-  Use when inspecting or interacting with Minecraft screens, widgets, container slots,
-  keybindings, virtual viewport dimensions, synthetic input, or screenshots via Beacon.
----
-
 # 界面、输入与视口操作前检查
 
 由 Agent 自行决定使用哪些界面、输入、视口或截图工具；操作前需完成以下检查。
