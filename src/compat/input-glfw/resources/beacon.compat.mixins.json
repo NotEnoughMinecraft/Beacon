@@ -7,7 +7,9 @@
     "KeyboardHandlerGlfwAccessor",
     "MouseHandlerGlfwAccessor",
     "MixinKeyboard",
-    "MixinMouse"
+    "MixinMouse",
+    "MixinWindow",
+    "MixinInputConstants"
   ],
   "injectors": {
     "defaultRequire": 1

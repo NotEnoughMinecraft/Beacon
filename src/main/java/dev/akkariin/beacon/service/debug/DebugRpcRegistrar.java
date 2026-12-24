@@ -67,6 +67,7 @@ public final class DebugRpcRegistrar {
         dispatcher.registerSync("beacon/bytecode/patch", ControlMode.MUTATING, bytecodeService::patch);
         dispatcher.register("beacon/chat/send", ControlMode.MUTATING,
                 ctx -> chatService.send(ctx).thenApply(o -> (JsonElement) o));
+        dispatcher.registerSync("beacon/chat/read", ControlMode.READ_ONLY, chatService::read);
         dispatcher.registerSync("beacon/events/fabric", ControlMode.READ_ONLY, fabricEventService::handleRpc);
         dispatcher.registerSync("beacon/debug/mixins", ControlMode.READ_ONLY, ctx -> mixinAuditService.audit());
         dispatcher.registerSync("beacon/debug/jvm", ControlMode.READ_ONLY, jvmInspectService::handle);

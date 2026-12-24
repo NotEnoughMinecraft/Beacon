@@ -39,6 +39,9 @@ class BeaconConfigTest {
             assertTrue(cfg.isAuthEnabled());
             assertFalse(cfg.isAutoTestEnabled());
             assertFalse(cfg.isAutoTestExitEnabled());
+            assertTrue(cfg.isNoHostMouseGrab());
+            assertTrue(cfg.isRunInBackground());
+            assertEquals(0, cfg.getBackgroundFps());
 
             Path file = tempDir.resolve(BeaconConfig.FILE_NAME);
             assertTrue(Files.isRegularFile(file));

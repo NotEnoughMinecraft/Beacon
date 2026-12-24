@@ -8,6 +8,7 @@ import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
+import net.minecraft.sounds.SoundSource;
 
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -60,6 +61,16 @@ public final class OptionsDebugService {
                     case "gamma" -> opts.gamma().set(val.getAsDouble());
                     case "maxFps" -> opts.framerateLimit().set(val.getAsInt());
                     case "hideGui" -> BeaconCompat.get().setHudHidden(client, val.getAsBoolean());
+                    case "masterVolume" -> opts.getSoundSourceOptionInstance(SoundSource.MASTER).set(val.getAsDouble());
+                    case "musicVolume" -> opts.getSoundSourceOptionInstance(SoundSource.MUSIC).set(val.getAsDouble());
+                    case "muteAudio" -> {
+                        var master = opts.getSoundSourceOptionInstance(SoundSource.MASTER);
+                        if (val.getAsBoolean()) {
+                            master.set(0.0);
+                        } else if (master.get() <= 0.0) {
+                            master.set(1.0);
+                        }
+                    }
                     default -> throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Unsupported option: " + key);
                 }
             }
@@ -81,6 +92,10 @@ public final class OptionsDebugService {
         res.addProperty("gamma", opts.gamma().get());
         res.addProperty("maxFps", opts.framerateLimit().get());
         res.addProperty("hideGui", BeaconCompat.get().isHudHidden(client));
+        double masterVol = opts.getSoundSourceOptionInstance(SoundSource.MASTER).get();
+        res.addProperty("masterVolume", masterVol);
+        res.addProperty("musicVolume", opts.getSoundSourceOptionInstance(SoundSource.MUSIC).get());
+        res.addProperty("muteAudio", masterVol <= 0.0);
         return res;
     }
 
@@ -89,7 +104,7 @@ public final class OptionsDebugService {
             throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Option '" + key + "' must be a primitive value");
         }
         switch (key) {
-            case "pauseOnLostFocus", "hideGui" -> {
+            case "pauseOnLostFocus", "hideGui", "muteAudio" -> {
                 if (!val.getAsJsonPrimitive().isBoolean()) {
                     throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Option '" + key + "' must be a boolean");
                 }
@@ -112,18 +127,22 @@ public final class OptionsDebugService {
                     throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Option 'maxFps' must be between 10 and 260");
                 }
             }
-            case "gamma" -> {
+            case "gamma", "masterVolume", "musicVolume" -> {
                 if (!val.getAsJsonPrimitive().isNumber()) {
-                    throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Option 'gamma' must be a number");
+                    throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Option '" + key + "' must be a number");
                 }
                 double d = val.getAsDouble();
-                if (Double.isNaN(d) || d < 0.0 || d > 5.0) {
+                if ("gamma".equals(key) && (Double.isNaN(d) || d < 0.0 || d > 5.0)) {
                     throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Option 'gamma' must be between 0.0 and 5.0");
+                }
+                if (("masterVolume".equals(key) || "musicVolume".equals(key))
+                        && (Double.isNaN(d) || d < 0.0 || d > 1.0)) {
+                    throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Option '" + key + "' must be between 0.0 and 1.0");
                 }
             }
             default -> throw new RpcException(
                     RpcErrorCode.INVALID_PARAMS,
-                    "Unsupported option '" + key + "'; allowed: pauseOnLostFocus, fov, renderDistance, guiScale, gamma, maxFps, hideGui"
+                    "Unsupported option '" + key + "'; allowed: pauseOnLostFocus, fov, renderDistance, guiScale, gamma, maxFps, hideGui, masterVolume, musicVolume, muteAudio"
             );
         }
     }

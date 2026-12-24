@@ -2,6 +2,7 @@ package dev.akkariin.beacon.compat;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.blaze3d.platform.Window;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.KeyboardHandler;
@@ -95,6 +96,21 @@ public interface BeaconCompat {
     void dispatchKeyPress(KeyboardHandler handler, long windowHandle, int action, KeyEvent event);
 
     void dispatchCharTyped(KeyboardHandler handler, long windowHandle, CharacterEvent event);
+
+    void dispatchTextInput(KeyboardHandler handler, long windowHandle, String text);
+
+    /**
+     * Releases any native OS mouse lock/relative mode on the window without warping the host cursor.
+     */
+    void releaseHostMouseGrab(Window window);
+
+    void resizeGameRenderer(Minecraft client, int width, int height);
+
+    int[] queryRealFramebufferSize(Window window);
+
+    int[] queryRealWindowSize(Window window);
+
+    boolean isWindowMinimized(Window window);
 
     Screen getScreen(Minecraft client);
 

@@ -3,6 +3,7 @@ package dev.akkariin.beacon.service.world;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
 import net.minecraft.client.Minecraft;
@@ -32,6 +33,9 @@ public final class WorldStateService {
     public static final double MAX_ENTITY_RADIUS = 128.0;
     public static final int DEFAULT_ENTITY_LIMIT = 50;
     public static final int MAX_ENTITY_LIMIT = 500;
+    public static final int MAX_BLOCK_RADIUS = 8;
+    public static final int MAX_BLOCK_VOLUME = 4096;
+    public static final int MAX_BLOCK_RESULTS = 512;
 
     public JsonObject getWorldState(
             Minecraft client,
@@ -137,6 +141,130 @@ public final class WorldStateService {
             obj.addProperty("entityUuid", target.getUUID().toString());
             obj.addProperty("entityType", typeId != null ? typeId.toString() : "unknown");
             obj.addProperty("entityName", target.getName().getString());
+        }
+        return obj;
+    }
+
+    public JsonObject getBlocks(Minecraft client, RpcContext ctx) {
+        ClientLevel level = client.level;
+        LocalPlayer player = client.player;
+        if (level == null || player == null) {
+            throw new RpcException(RpcErrorCode.NOT_IN_WORLD, "Client is not currently in a world");
+        }
+
+        boolean excludeAir = ctx.optBoolean("excludeAir", false);
+        String filterRaw = ctx.optString("filter", null);
+        String filter = filterRaw != null && !filterRaw.isBlank() ? filterRaw.trim().toLowerCase(Locale.ROOT) : null;
+        int limit = Math.clamp(ctx.optInt("limit", 256), 1, MAX_BLOCK_RESULTS);
+
+        int minX, minY, minZ, maxX, maxY, maxZ;
+        if (ctx.hasParam("x") && ctx.hasParam("y") && ctx.hasParam("z")) {
+            minX = maxX = ctx.reqInt("x");
+            minY = maxY = ctx.reqInt("y");
+            minZ = maxZ = ctx.reqInt("z");
+        } else if (ctx.hasParam("from") && ctx.hasParam("to")) {
+            JsonObject from = requireObj(ctx, "from");
+            JsonObject to = requireObj(ctx, "to");
+            int fx = from.get("x").getAsInt();
+            int fy = from.get("y").getAsInt();
+            int fz = from.get("z").getAsInt();
+            int tx = to.get("x").getAsInt();
+            int ty = to.get("y").getAsInt();
+            int tz = to.get("z").getAsInt();
+            minX = Math.min(fx, tx);
+            maxX = Math.max(fx, tx);
+            minY = Math.min(fy, ty);
+            maxY = Math.max(fy, ty);
+            minZ = Math.min(fz, tz);
+            maxZ = Math.max(fz, tz);
+        } else {
+            int radius = Math.clamp(ctx.optInt("radius", 3), 0, MAX_BLOCK_RADIUS);
+            BlockPos center = player.blockPosition();
+            if (ctx.hasParam("center")) {
+                JsonObject c = requireObj(ctx, "center");
+                center = new BlockPos(c.get("x").getAsInt(), c.get("y").getAsInt(), c.get("z").getAsInt());
+            }
+            minX = center.getX() - radius;
+            maxX = center.getX() + radius;
+            minY = center.getY() - radius;
+            maxY = center.getY() + radius;
+            minZ = center.getZ() - radius;
+            maxZ = center.getZ() + radius;
+        }
+
+        long volume = (long) (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+        if (volume <= 0 || volume > MAX_BLOCK_VOLUME) {
+            throw new RpcException(
+                    RpcErrorCode.INVALID_PARAMS,
+                    "Block query volume must be between 1 and " + MAX_BLOCK_VOLUME + " (got " + volume + ")"
+            );
+        }
+
+        JsonArray blocks = new JsonArray();
+        boolean truncated = false;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        outer:
+        for (int y = minY; y <= maxY; y++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                for (int x = minX; x <= maxX; x++) {
+                    cursor.set(x, y, z);
+                    if (!level.hasChunk(x >> 4, z >> 4)) {
+                        if (volume == 1) {
+                            JsonObject b = new JsonObject();
+                            b.addProperty("x", x);
+                            b.addProperty("y", y);
+                            b.addProperty("z", z);
+                            b.addProperty("unloaded", true);
+                            blocks.add(b);
+                        }
+                        continue;
+                    }
+                    BlockState state = level.getBlockState(cursor);
+                    if (excludeAir && state.isAir()) {
+                        continue;
+                    }
+                    Identifier id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+                    String blockId = id != null ? id.toString() : "unknown";
+                    if (filter != null && !blockId.toLowerCase(Locale.ROOT).contains(filter)) {
+                        continue;
+                    }
+                    if (blocks.size() >= limit) {
+                        truncated = true;
+                        break outer;
+                    }
+                    JsonObject b = new JsonObject();
+                    b.addProperty("x", x);
+                    b.addProperty("y", y);
+                    b.addProperty("z", z);
+                    b.addProperty("blockId", blockId);
+                    b.addProperty("air", state.isAir());
+                    b.addProperty("collidable", !state.getCollisionShape(level, cursor).isEmpty());
+                    b.addProperty("fluid", !state.getFluidState().isEmpty());
+                    b.addProperty("state", state.toString());
+                    blocks.add(b);
+                }
+            }
+        }
+
+        JsonObject res = new JsonObject();
+        res.addProperty("volume", volume);
+        res.addProperty("count", blocks.size());
+        res.addProperty("truncated", truncated);
+        res.add("blocks", blocks);
+        return res;
+    }
+
+    private static JsonObject requireObj(RpcContext ctx, String key) {
+        var el = ctx.params().get(key);
+        if (el == null || !el.isJsonObject()) {
+            throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Parameter '" + key + "' must be an object with x, y, z");
+        }
+        JsonObject obj = el.getAsJsonObject();
+        for (String coord : new String[]{"x", "y", "z"}) {
+            var cEl = obj.get(coord);
+            if (cEl == null || !cEl.isJsonPrimitive() || !cEl.getAsJsonPrimitive().isNumber()) {
+                throw new RpcException(RpcErrorCode.INVALID_PARAMS, "Parameter '" + key + "." + coord + "' must be an integer");
+            }
         }
         return obj;
     }

@@ -4,6 +4,7 @@ import dev.akkariin.beacon.BeaconMod;
 import dev.akkariin.beacon.command.BeaconCommands;
 import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
+import dev.akkariin.beacon.control.BeaconRuntime;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.IpcServer;
 import dev.akkariin.beacon.ipc.RpcDispatcher;
@@ -103,10 +104,23 @@ public final class BeaconClient implements ClientModInitializer {
         this.config = BeaconConfig.load(configDir);
         this.clientExecutor = new ClientThreadExecutor(minecraft::execute, minecraft::isSameThread);
         this.safetyController = new SafetyController(config, () -> {
-            if (minecraft.isSameThread()) {
-                KeyMapping.releaseAll();
+            boolean aborted = this.safetyController != null && this.safetyController.isAborted();
+            if (aborted) {
+                BeaconRuntime.virtualInput().clearAll();
             } else {
-                minecraft.execute(KeyMapping::releaseAll);
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(minecraft);
+            }
+            Runnable task = () -> {
+                if (aborted) {
+                    KeyMapping.releaseAll();
+                } else {
+                    releaseNonVirtualKeyMappings(minecraft);
+                }
+            };
+            if (minecraft.isSameThread()) {
+                task.run();
+            } else {
+                minecraft.execute(task);
             }
         });
 
@@ -161,6 +175,8 @@ public final class BeaconClient implements ClientModInitializer {
         if (clientExecutor != null) {
             clientExecutor.shutdown();
         }
+        BeaconRuntime.virtualInput().clearAll();
+        BeaconRuntime.viewport().reset();
         if (shutdownHook != null) {
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
@@ -277,6 +293,30 @@ public final class BeaconClient implements ClientModInitializer {
 
     public IpcServer getIpcServer() {
         return ipcServer;
+    }
+
+    private static void releaseNonVirtualKeyMappings(Minecraft client) {
+        if (client == null || client.options == null || client.options.keyMappings == null) {
+            return;
+        }
+        var vi = BeaconRuntime.virtualInput();
+        var backend = BeaconCompat.get().inputBackend();
+        var heldKeys = vi.getHeldKeyCodes();
+        var heldMouse = vi.getHeldNativeMouseButtons(backend);
+        for (KeyMapping mapping : client.options.keyMappings) {
+            var bound = net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper.getBoundKeyOf(mapping);
+            if (bound == null) {
+                mapping.setDown(false);
+                continue;
+            }
+            boolean isHeldByAi = switch (bound.getType()) {
+                case MOUSE -> heldMouse.contains(bound.getValue());
+                default -> heldKeys.contains(bound.getValue());
+            };
+            if (!isHeldByAi) {
+                mapping.setDown(false);
+            }
+        }
     }
 
     private static IpcServer.HealthSnapshot readHealthSnapshot(Minecraft minecraft) {

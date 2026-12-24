@@ -3,6 +3,7 @@ package dev.akkariin.beacon.service.ui;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.akkariin.beacon.compat.BeaconCompat;
+import dev.akkariin.beacon.control.BeaconRuntime;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
@@ -16,6 +17,7 @@ import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.events.ContainerEventHandler;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -55,32 +57,13 @@ public final class ScreenService {
         int focusedIndex = -1;
 
         JsonArray widgets = new JsonArray();
+        int[] nestedBudget = {150};
         for (int i = 0; i < children.size(); i++) {
             GuiEventListener child = children.get(i);
             if (child == focused) {
                 focusedIndex = i;
             }
-            JsonObject w = new JsonObject();
-            w.addProperty("index", i);
-            w.addProperty("className", child.getClass().getName());
-            w.addProperty("focused", child.isFocused());
-
-            if (child instanceof AbstractWidget aw) {
-                w.addProperty("x", aw.getX());
-                w.addProperty("y", aw.getY());
-                w.addProperty("width", aw.getWidth());
-                w.addProperty("height", aw.getHeight());
-                w.addProperty("visible", BeaconCompat.get().isWidgetVisible(aw));
-                w.addProperty("active", aw.isActive());
-                w.addProperty("hovered", aw.isHovered());
-                w.addProperty("message", aw.getMessage() != null ? aw.getMessage().getString() : "");
-            }
-
-            JsonObject typeSpecific = buildTypeSpecific(child);
-            if (typeSpecific != null) {
-                w.add("typeSpecific", typeSpecific);
-            }
-            widgets.add(w);
+            widgets.add(describeWidget(i, child, 0, nestedBudget));
         }
         result.addProperty("focusedWidgetIndex", focusedIndex);
         result.add("widgets", widgets);
@@ -117,6 +100,7 @@ public final class ScreenService {
         if (screen == null) {
             throw new RpcException(RpcErrorCode.NO_ACTIVE_SCREEN, "No active screen is currently open");
         }
+        BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
 
         String action = ctx.reqString("action").trim().toLowerCase(Locale.ROOT);
         return switch (action) {
@@ -138,6 +122,48 @@ public final class ScreenService {
                     "Unknown screen action '" + action + "'"
             );
         };
+    }
+
+    private static JsonObject describeWidget(int index, GuiEventListener child, int depth, int[] nestedBudget) {
+        JsonObject w = new JsonObject();
+        w.addProperty("index", index);
+        w.addProperty("className", child.getClass().getName());
+        w.addProperty("focused", child.isFocused());
+
+        if (child instanceof AbstractWidget aw) {
+            w.addProperty("x", aw.getX());
+            w.addProperty("y", aw.getY());
+            w.addProperty("width", aw.getWidth());
+            w.addProperty("height", aw.getHeight());
+            w.addProperty("visible", BeaconCompat.get().isWidgetVisible(aw));
+            w.addProperty("active", aw.isActive());
+            w.addProperty("hovered", aw.isHovered());
+            w.addProperty("message", aw.getMessage() != null ? aw.getMessage().getString() : "");
+        }
+
+        JsonObject typeSpecific = buildTypeSpecific(child);
+        if (typeSpecific != null) {
+            w.add("typeSpecific", typeSpecific);
+        }
+
+        if (depth < 3 && nestedBudget[0] > 0 && child instanceof ContainerEventHandler container) {
+            List<? extends GuiEventListener> nested = container.children();
+            if (nested != null && !nested.isEmpty()) {
+                JsonArray childrenArr = new JsonArray();
+                for (int i = 0; i < nested.size() && nestedBudget[0] > 0; i++) {
+                    GuiEventListener sub = nested.get(i);
+                    if (sub == null || sub == child) {
+                        continue;
+                    }
+                    nestedBudget[0]--;
+                    childrenArr.add(describeWidget(i, sub, depth + 1, nestedBudget));
+                }
+                if (!childrenArr.isEmpty()) {
+                    w.add("children", childrenArr);
+                }
+            }
+        }
+        return w;
     }
 
     private static JsonObject buildTypeSpecific(GuiEventListener widget) {

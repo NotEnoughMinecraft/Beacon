@@ -104,20 +104,23 @@ Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly r
 
 ### R1 — Observation, State Queries & Core Control
 - `beacon_health` (`READ_ONLY`): IPC health, active screen, safety state, bridge latency
-- `beacon_get_player` (`READ_ONLY`): Position, velocity, rotation, health, food, XP, hands, effects
+- `beacon_get_player` (`READ_ONLY`): Position, velocity, rotation, health, food, air, fall distance, combat cooldown, riding/using/fire/water flags, cursor item, XP, hands, effects
 - `beacon_get_world` (`READ_ONLY`): Dimension, time, weather, loaded chunks, crosshair `hitResult`, nearby entities
+- `beacon_get_blocks` (`READ_ONLY`): Inspect loaded client-side blocks at `(x, y, z)`, a box (`from`/`to`), or a cube around player/center (`radius <= 8`)
 - `beacon_get_inventory` (`READ_ONLY`): Inventory slots `0..40`, armor, offhand, open container menu
 - `beacon_get_performance` (`READ_ONLY`): FPS, frame time, integrated server MSPT/TPS, JVM memory/threads
 - `beacon_get_mods` (`READ_ONLY`): Loaded Fabric mods & soft-integration status
 - `beacon_get_registries` (`READ_ONLY`): Query `block`, `item`, `entity_type`, `biome`, `mob_effect`, `enchantment`, `data_component_type`
 - `beacon_player_control` (`MUTATING`): `set_hotbar_slot`, `look_at`, `attack_entity`, `interact_entity`, `swing_hand`, `disconnect`
 
-### R2 — Screenshots, Screen UI, Computer-Use Input & KeyMappings
-- `beacon_screenshot` (`READ_ONLY`): Frame-synchronized PNG capture (`includeOverlay` defaults to `false` for clean frames; pass `true` to include the R5 overlay; optional `savePath`)
-- `beacon_screen_inspect` (`READ_ONLY`): Inspect active `Screen`, widgets (`EditBox`, `CycleButton`, `Checkbox`, `Slider`), and container slots
+### R2 — Screenshots, Virtual Viewport, Screen UI, Computer-Use Input & Runtime Isolation
+- `beacon_screenshot` (`READ_ONLY`): Frame-synchronized PNG capture (`includeOverlay` defaults to `false` for clean frames; pass `true` to include the R5 overlay; includes viewport metadata; optional `savePath`)
+- `beacon_viewport` (`READ_ONLY` / `MUTATING`): Browser-like `get`, `set`, `reset` viewport dimensions (`mode: "virtual"` default works even when minimized or larger than Xvfb/desktop without resizing the host window; optional `guiScale` override and `mode: "window"`)
+- `beacon_runtime_control` (`READ_ONLY` / `MUTATING`): Inspect/override `noHostMouseGrab`, `runInBackground`, `backgroundFps`, release host mouse grab without warping, or `release_all` AI-held virtual inputs
+- `beacon_screen_inspect` (`READ_ONLY`): Inspect active `Screen`, widgets (including bounded nested `ContainerEventHandler` children), and container slots
 - `beacon_screen_action` (`MUTATING`): `click_widget`, `set_text`, `focus_widget`, `click_slot`, `close`
-- `beacon_input_mouse` (`MUTATING`): Synthetic `move`, `click`, `down`, `up`, `scroll`, `drag` (`gui` or `window` coords)
-- `beacon_input_keyboard` (`MUTATING`): Synthetic `press`, `release`, `tap`, `type_text` (`name`, `sdl_scancode`, or `glfw`)
+- `beacon_input_mouse` (`MUTATING`): Synthetic `move`, `move_relative` (in-world camera turning via MC sensitivity), `click`, `down`, `up`, `scroll`, `drag`, `release_all` (`gui` or `window` coords; boolean `shift`/`ctrl`/`alt`/`super` flags; `holdMs` up to `15000` ms) — never grabs or warps the host OS cursor during AI control
+- `beacon_input_keyboard` (`MUTATING`): Synthetic `press`, `release`, `tap`, `type_text` (optional `submit`), `release_all` (`name`, `sdl_scancode`, or `glfw`; boolean `shift`/`ctrl`/`alt`/`super` flags; `holdMs` up to `15000` ms) — isolated from host OS keyboard polling, persistent across RPC calls
 - `beacon_keybindings_list` (`READ_ONLY`): List all `KeyMapping`s and protection status
 - `beacon_keybinding_control` (`MUTATING`): `set_down`, `click`, `rebind` (self-protected against modifying/triggering `key.beacon.abort_ai`)
 
@@ -128,10 +131,11 @@ Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly r
 - `beacon_bytecode_export` (`READ_ONLY`): Export live/Mixin/ClassLoader class bytes and ASM disassembly
 - `beacon_bytecode_patch` (`MUTATING`): `capabilities`, `redefine`, `restore` via `BeaconAgent`
 - `beacon_chat_send` (`MUTATING`): Send chat or `/command` and collect async feedback
+- `beacon_chat_read` (`READ_ONLY`): Read recent incoming chat and system messages from the ring buffer
 - `beacon_fabric_events` (`READ_ONLY`): `list`, `inspect`, `trace_enable`, `trace_disable`, `clear_trace` Fabric `ArrayBackedEvent`s
 - `beacon_mixin_audit` (`READ_ONLY`): Inspect active Mixin environment, configs, and target classes
 - `beacon_jvm_inspect` (`READ_ONLY`): `summary`, `threads`, `gc` (with sensitive properties redacted)
-- `beacon_options_control` (`READ_ONLY` / `MUTATING`): Inspect/update safe testing options (`pauseOnLostFocus`, `fov`, `renderDistance`, `guiScale`, `gamma`, `maxFps`, `hideGui`)
+- `beacon_options_control` (`READ_ONLY` / `MUTATING`): Inspect/update safe testing options (`pauseOnLostFocus`, `fov`, `renderDistance`, `guiScale`, `gamma`, `maxFps`, `hideGui`, `masterVolume`, `musicVolume`, `muteAudio`)
 
 ### R4 — Server List, Connection & Soft-Integrations
 - `beacon_servers_list` (`READ_ONLY`): Read `servers.dat` entries
@@ -151,6 +155,7 @@ Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly r
 - `beacon://events/recent`
 - `beacon://mods`
 - `beacon://servers`
+- `beacon://viewport`
 
 ---
 
@@ -183,7 +188,10 @@ The client mod is configured exclusively via `<gameDir>/config/beacon.json` and 
   "defaultSessionTtlMs": 15000,
   "defaultRpcTimeoutMs": 10000,
   "autoTest": false,
-  "autoTestExit": false
+  "autoTestExit": false,
+  "noHostMouseGrab": true,
+  "runInBackground": true,
+  "backgroundFps": 0
 }
 ```
 
@@ -193,4 +201,9 @@ The client mod is configured exclusively via `<gameDir>/config/beacon.json` and 
 - `abortKey`: Display label synced from the `key.beacon.abort_ai` binding in Minecraft Controls.
 - `defaultSessionTtlMs`: Default control session lease (`1000`–`30000` ms).
 - `defaultRpcTimeoutMs`: Default RPC call timeout (`500`–`300000` ms).
-- `autoTest` / `autoTestExit`: Automatically launch the R1–R5 singleplayer validator at startup (and optionally close the client afterward). `./gradlew :mc26_x:runAutoTestClient` automatically sets both to `true` in `run-test-26.x/config/beacon.json`.
+- `noHostMouseGrab`: Suppress SDL3/GLFW host cursor grabbing, warping, cursor shape changes, and OS keyboard polling while AI control/lease is active (default `true`).
+- `runInBackground`: Keep Minecraft unpaused and unthrottled (not capped to 10 FPS) when unfocused or minimized while AI control/lease is active (default `true`).
+- `backgroundFps`: Optional FPS cap while unfocused/minimized during background AI control (`0` follows `maxFps`, or `10`–`260`).
+- `autoTest` / `autoTestExit`: Automatically launch the R1–R5 singleplayer validator at startup (and optionally close the client afterward). `./gradlew :mc26_x:runAutoTestClient` automatically sets both to `true` in `run-test-26.x/config/beacon.json` and runs muted with `ALSOFT_DRIVERS=null` and `SDL_AUDIO_DRIVER=dummy`.
+
+> **Muted Headless Launches**: When launching Minecraft via `xvfb-run` outside `runAutoTestClient`, pass `ALSOFT_DRIVERS=null SDL_AUDIO_DRIVER=dummy` so OpenAL Soft and SDL3 do not send audio to the host PulseAudio/PipeWire/ALSA device.

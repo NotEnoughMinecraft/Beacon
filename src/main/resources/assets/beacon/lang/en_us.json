@@ -15,7 +15,14 @@
   "beacon.config.pill.stopped": "Stopped",
   "beacon.config.section.ipc": "IPC Server",
   "beacon.config.section.safety": "Safety & Timing",
+  "beacon.config.section.automation": "Autonomous Control",
   "beacon.config.section.testing": "Automation",
+  "beacon.config.no_host_mouse_grab": "No Host Mouse Grab",
+  "beacon.config.no_host_mouse_grab.hint": "Keep host cursor unlocked during AI play",
+  "beacon.config.run_in_background": "Run in Background",
+  "beacon.config.run_in_background.hint": "Do not pause or throttle when minimized",
+  "beacon.config.background_fps": "Background FPS",
+  "beacon.config.background_fps.hint": "0 follows Max FPS, else 10 – 260",
   "beacon.config.host": "Host",
   "beacon.config.host.hint": "Loopback or interface to bind",
   "beacon.config.port": "Port",
@@ -46,5 +53,6 @@
   "beacon.config.error.host": "Host cannot be empty",
   "beacon.config.error.port": "Port must be 0 - 65535",
   "beacon.config.error.ttl": "Session TTL must be %s - %s",
-  "beacon.config.error.timeout": "RPC timeout must be %s - %s"
+  "beacon.config.error.timeout": "RPC timeout must be %s - %s",
+  "beacon.config.error.background_fps": "Background FPS must be 0 or 10 - 260"
 }

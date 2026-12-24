@@ -6,9 +6,11 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.Window;
 import dev.akkariin.beacon.compat.BeaconCompat;
+import dev.akkariin.beacon.control.BeaconRuntime;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
+import dev.akkariin.beacon.mixin.render.MouseHandlerAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.Screen;
@@ -126,6 +128,11 @@ public final class ScreenshotService {
             int guiScale = window != null ? window.getGuiScale() : 1;
             Screen currentScreen = BeaconCompat.get().getScreen(client);
             String screenClass = currentScreen != null ? currentScreen.getClass().getName() : null;
+            JsonObject viewportMeta = ViewportService.buildViewportSnapshot(client).toJson();
+            boolean mouseGrabbed = client.mouseHandler instanceof MouseHandlerAccessor acc && acc.beacon$isMouseGrabbed();
+            viewportMeta.addProperty("mouseGrabbed", mouseGrabbed);
+            viewportMeta.addProperty("noHostMouseGrabActive", BeaconRuntime.shouldSuppressHostMouseGrab());
+            viewportMeta.addProperty("runInBackgroundActive", BeaconRuntime.shouldRunInBackground());
 
             Screenshot.takeScreenshot(target, image -> handleCapturedImage(
                     req.future(),
@@ -133,7 +140,8 @@ public final class ScreenshotService {
                     guiScaledWidth,
                     guiScaledHeight,
                     guiScale,
-                    screenClass
+                    screenClass,
+                    viewportMeta
             ));
         } catch (Throwable t) {
             req.future().completeExceptionally(new RpcException(
@@ -150,7 +158,8 @@ public final class ScreenshotService {
             int guiScaledWidth,
             int guiScaledHeight,
             int guiScale,
-            String screenClass
+            String screenClass,
+            JsonObject viewportMeta
     ) {
         if (image == null) {
             future.completeExceptionally(new RpcException(
@@ -180,6 +189,9 @@ public final class ScreenshotService {
                 result.addProperty("screenClass", screenClass);
             } else {
                 result.add("screenClass", JsonNull.INSTANCE);
+            }
+            if (viewportMeta != null) {
+                result.add("viewport", viewportMeta);
             }
             future.complete(result);
         } catch (Throwable t) {

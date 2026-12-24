@@ -65,6 +65,15 @@ export function createResourceRegistry() {
       async read(ipcClient) {
         return await ipcClient.callRpc("beacon/servers/list", {});
       }
+    },
+    {
+      uri: "beacon://viewport",
+      name: "Viewport & Runtime State",
+      description: "Current Beacon virtual viewport dimensions, GUI scale, focus/minimized state, and no-host-grab/background runtime state.",
+      mimeType: "application/json",
+      async read(ipcClient) {
+        return await ipcClient.callRpc("beacon/viewport/get", {});
+      }
     }
   ];
 

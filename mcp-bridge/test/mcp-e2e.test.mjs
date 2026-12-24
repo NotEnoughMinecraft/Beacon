@@ -23,6 +23,7 @@ const EXPECTED_TOOLS = [
   "beacon_health",
   "beacon_get_player",
   "beacon_get_world",
+  "beacon_get_blocks",
   "beacon_get_inventory",
   "beacon_get_performance",
   "beacon_get_mods",
@@ -33,6 +34,8 @@ const EXPECTED_TOOLS = [
   "beacon_screen_action",
   "beacon_input_mouse",
   "beacon_input_keyboard",
+  "beacon_viewport",
+  "beacon_runtime_control",
   "beacon_keybindings_list",
   "beacon_keybinding_control",
   "beacon_logs_read",
@@ -41,6 +44,7 @@ const EXPECTED_TOOLS = [
   "beacon_bytecode_export",
   "beacon_bytecode_patch",
   "beacon_chat_send",
+  "beacon_chat_read",
   "beacon_fabric_events",
   "beacon_mixin_audit",
   "beacon_jvm_inspect",
@@ -332,7 +336,8 @@ describe("Beacon MCP Bridge E2E", () => {
         "beacon://packets/recent",
         "beacon://events/recent",
         "beacon://mods",
-        "beacon://servers"
+        "beacon://servers",
+        "beacon://viewport"
       ]);
     } finally {
       await client.close();
@@ -387,6 +392,20 @@ describe("Beacon MCP Bridge E2E", () => {
             return { ok: true, result: { mods: [{ id: "beacon", version: "1.0.0" }] } };
           case "beacon/servers/list":
             return { ok: true, result: { servers: [{ index: 0, name: "Local", ip: "127.0.0.1:25565" }] } };
+          case "beacon/viewport/get":
+            return { ok: true, result: { virtualActive: false, width: 1280, height: 720 } };
+          case "beacon/viewport/set":
+            return { ok: true, result: { virtualActive: params.mode !== "window", width: params.width, height: params.height } };
+          case "beacon/viewport/reset":
+            return { ok: true, result: { virtualActive: false, width: 1280, height: 720 } };
+          case "beacon/runtime/get":
+            return { ok: true, result: { noHostMouseGrabActive: true, runInBackgroundActive: true } };
+          case "beacon/runtime/set":
+            return { ok: true, result: { updated: params } };
+          case "beacon/world/blocks":
+            return { ok: true, result: { count: 1, blocks: [{ x: 0, y: 64, z: 0, blockId: "minecraft:stone" }] } };
+          case "beacon/chat/read":
+            return { ok: true, result: { latestSeq: 1, returned: 0, messages: [] } };
           case "beacon/bytecode/export":
             return {
               ok: true,
@@ -442,7 +461,8 @@ describe("Beacon MCP Bridge E2E", () => {
         "beacon://packets/recent",
         "beacon://events/recent",
         "beacon://mods",
-        "beacon://servers"
+        "beacon://servers",
+        "beacon://viewport"
       ]) {
         const res = await client.request("resources/read", { uri });
         assert.equal(res.result.contents[0].uri, uri);
@@ -531,6 +551,47 @@ describe("Beacon MCP Bridge E2E", () => {
 
       assert.ok(rpcCalls.some((c) => c.method === "beacon/debug/options/get"));
       assert.ok(rpcCalls.some((c) => c.method === "beacon/debug/options/set" && c.params.options.fov === 90));
+
+      // 7. beacon_viewport get/set/reset, beacon_runtime_control, beacon_get_blocks, beacon_chat_read
+      const vpSet = await client.request("tools/call", {
+        name: "beacon_viewport",
+        arguments: { action: "set", width: 854, height: 480, mode: "virtual" }
+      });
+      assert.equal(vpSet.result.isError, false);
+      assert.equal(JSON.parse(vpSet.result.content[0].text).width, 854);
+
+      const vpBad = await client.request("tools/call", {
+        name: "beacon_viewport",
+        arguments: { action: "set", width: 100, height: 100 }
+      });
+      assert.equal(vpBad.result.isError, true);
+      assert.equal(JSON.parse(vpBad.result.content[0].text).code, "INVALID_PARAMS");
+
+      const vpReset = await client.request("tools/call", {
+        name: "beacon_viewport",
+        arguments: { action: "reset" }
+      });
+      assert.equal(vpReset.result.isError, false);
+
+      const rtSet = await client.request("tools/call", {
+        name: "beacon_runtime_control",
+        arguments: { action: "release_all" }
+      });
+      assert.equal(rtSet.result.isError, false);
+      assert.ok(rpcCalls.some((c) => c.method === "beacon/runtime/set" && c.params.releaseAllInputs === true));
+
+      const blocksRes = await client.request("tools/call", {
+        name: "beacon_get_blocks",
+        arguments: { x: 0, y: 64, z: 0 }
+      });
+      assert.equal(blocksRes.result.isError, false);
+      assert.equal(JSON.parse(blocksRes.result.content[0].text).count, 1);
+
+      const chatReadRes = await client.request("tools/call", {
+        name: "beacon_chat_read",
+        arguments: { limit: 10 }
+      });
+      assert.equal(chatReadRes.result.isError, false);
     } finally {
       await client.close();
       await mockServer.close();

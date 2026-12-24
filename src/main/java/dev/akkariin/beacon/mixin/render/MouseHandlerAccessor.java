@@ -29,6 +29,9 @@ public interface MouseHandlerAccessor {
     @Accessor("mouseGrabbed")
     boolean beacon$isMouseGrabbed();
 
+    @Accessor("mouseGrabbed")
+    void beacon$setMouseGrabbed(boolean mouseGrabbed);
+
     @Accessor("accumulatedDX")
     double beacon$getAccumulatedDX();
 

@@ -84,6 +84,9 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
     private String draftRpcTimeout;
     private boolean draftAutoTest;
     private boolean draftAutoTestExit;
+    private boolean draftNoHostMouseGrab;
+    private boolean draftRunInBackground;
+    private String draftBackgroundFps;
     private boolean tokenRevealed = false;
     private boolean draftInitialized = false;
 
@@ -118,7 +121,10 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
     private EditBox tokenBox;
     private EditBox ttlBox;
     private EditBox timeoutBox;
+    private EditBox bgFpsBox;
     private OreWidgets.OreToggle authToggle;
+    private OreWidgets.OreToggle noHostGrabToggle;
+    private OreWidgets.OreToggle runInBgToggle;
     private OreWidgets.OreToggle autoTestToggle;
     private OreWidgets.OreToggle autoTestExitToggle;
     private OreWidgets.OreButton revealBtn;
@@ -190,6 +196,9 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         this.draftRpcTimeout = String.valueOf(cfg.getDefaultRpcTimeoutMs());
         this.draftAutoTest = cfg.isAutoTestEnabled();
         this.draftAutoTestExit = cfg.isAutoTestExitEnabled();
+        this.draftNoHostMouseGrab = cfg.isNoHostMouseGrab();
+        this.draftRunInBackground = cfg.isRunInBackground();
+        this.draftBackgroundFps = String.valueOf(cfg.getBackgroundFps());
         this.draftInitialized = true;
         refreshDirtyAndValidation(false);
     }
@@ -219,11 +228,11 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         int numInputW = 76;
         int tokenInputW = Math.max(82, wideInputW - 40);
 
-        this.hostBox = createEditBox(wideInputW, draftHost, 128, "127.0.0.1", val -> {
+        this.hostBox = createEditBox("beacon.config.host", wideInputW, draftHost, 128, "127.0.0.1", val -> {
             this.draftHost = val;
             refreshDirtyAndValidation(true);
         });
-        this.portBox = createEditBox(numInputW, draftPort, 5, "25580", val -> {
+        this.portBox = createEditBox("beacon.config.port", numInputW, draftPort, 5, "25580", val -> {
             this.draftPort = val;
             refreshDirtyAndValidation(true);
         });
@@ -235,7 +244,7 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 },
                 this::isPointerInBody
         );
-        this.tokenBox = createEditBox(tokenInputW, draftToken, 128, "", val -> {
+        this.tokenBox = createEditBox("beacon.config.token", tokenInputW, draftToken, 128, "", val -> {
             this.draftToken = val;
             refreshDirtyAndValidation(true);
         });
@@ -267,12 +276,32 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 this::isPointerInBody
         );
 
-        this.ttlBox = createEditBox(numInputW, draftSessionTtl, 6, "15000", val -> {
+        this.ttlBox = createEditBox("beacon.config.session_ttl", numInputW, draftSessionTtl, 6, "15000", val -> {
             this.draftSessionTtl = val;
             refreshDirtyAndValidation(true);
         });
-        this.timeoutBox = createEditBox(numInputW, draftRpcTimeout, 6, "10000", val -> {
+        this.timeoutBox = createEditBox("beacon.config.rpc_timeout", numInputW, draftRpcTimeout, 6, "10000", val -> {
             this.draftRpcTimeout = val;
+            refreshDirtyAndValidation(true);
+        });
+        this.noHostGrabToggle = new OreWidgets.OreToggle(
+                0, 0, Component.translatable("beacon.config.no_host_mouse_grab"), draftNoHostMouseGrab,
+                val -> {
+                    this.draftNoHostMouseGrab = val;
+                    refreshDirtyAndValidation(true);
+                },
+                this::isPointerInBody
+        );
+        this.runInBgToggle = new OreWidgets.OreToggle(
+                0, 0, Component.translatable("beacon.config.run_in_background"), draftRunInBackground,
+                val -> {
+                    this.draftRunInBackground = val;
+                    refreshDirtyAndValidation(true);
+                },
+                this::isPointerInBody
+        );
+        this.bgFpsBox = createEditBox("beacon.config.background_fps", numInputW, draftBackgroundFps, 3, "0", val -> {
+            this.draftBackgroundFps = val;
             refreshDirtyAndValidation(true);
         });
         this.autoTestToggle = new OreWidgets.OreToggle(
@@ -303,6 +332,11 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         addRow("abortKey", "beacon.config.abort_key", "beacon.config.abort_key.hint", abortKeyBadge, null, false);
         addRow("ttl", "beacon.config.session_ttl", "beacon.config.session_ttl.hint", ttlBox, null, true);
         addRow("timeout", "beacon.config.rpc_timeout", "beacon.config.rpc_timeout.hint", timeoutBox, null, true);
+
+        addSection("beacon.config.section.automation");
+        addRow("noHostMouseGrab", "beacon.config.no_host_mouse_grab", "beacon.config.no_host_mouse_grab.hint", noHostGrabToggle, null, false);
+        addRow("runInBackground", "beacon.config.run_in_background", "beacon.config.run_in_background.hint", runInBgToggle, null, false);
+        addRow("backgroundFps", "beacon.config.background_fps", "beacon.config.background_fps.hint", bgFpsBox, null, true);
 
         addSection("beacon.config.section.testing");
         addRow("autoTest", "beacon.config.auto_test", "beacon.config.auto_test.hint", autoTestToggle, null, false);
@@ -364,8 +398,8 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         updateSaveButtonState();
     }
 
-    private EditBox createEditBox(int width, String initial, int maxLen, String hintText, java.util.function.Consumer<String> onChange) {
-        EditBox box = new EditBox(this.font, 0, 0, width - 10, 10, Component.empty());
+    private EditBox createEditBox(String labelKey, int width, String initial, int maxLen, String hintText, java.util.function.Consumer<String> onChange) {
+        EditBox box = new EditBox(this.font, 0, 0, width - 10, 10, Component.translatable(labelKey));
         box.setBordered(false);
         box.setMaxLength(maxLen);
         box.setTextColor(BeaconUiTheme.TEXT_PRIMARY);
@@ -485,7 +519,10 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 || !Objects.equals(safeTrim(draftSessionTtl), String.valueOf(current.getDefaultSessionTtlMs()))
                 || !Objects.equals(safeTrim(draftRpcTimeout), String.valueOf(current.getDefaultRpcTimeoutMs()))
                 || draftAutoTest != current.isAutoTestEnabled()
-                || draftAutoTestExit != current.isAutoTestExitEnabled();
+                || draftAutoTestExit != current.isAutoTestExitEnabled()
+                || draftNoHostMouseGrab != current.isNoHostMouseGrab()
+                || draftRunInBackground != current.isRunInBackground()
+                || !Objects.equals(safeTrim(draftBackgroundFps), String.valueOf(current.getBackgroundFps()));
     }
 
     private BeaconConfig parseDraftOrSetError() {
@@ -539,6 +576,20 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
             return null;
         }
 
+        int bgFps;
+        try {
+            bgFps = Integer.parseInt(safeTrim(draftBackgroundFps));
+        } catch (NumberFormatException e) {
+            this.invalidFieldId = "backgroundFps";
+            setStatus(StatusKind.ERROR, Component.translatable("beacon.config.error.background_fps").getString());
+            return null;
+        }
+        if (bgFps != 0 && (bgFps < BeaconConfig.MIN_BACKGROUND_FPS || bgFps > BeaconConfig.MAX_BACKGROUND_FPS)) {
+            this.invalidFieldId = "backgroundFps";
+            setStatus(StatusKind.ERROR, Component.translatable("beacon.config.error.background_fps").getString());
+            return null;
+        }
+
         this.invalidFieldId = null;
         return new BeaconConfig(
                 host,
@@ -549,7 +600,10 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 ttl,
                 timeout,
                 draftAutoTest,
-                draftAutoTestExit
+                draftAutoTestExit,
+                draftNoHostMouseGrab,
+                draftRunInBackground,
+                bgFps
         );
     }
 
@@ -592,13 +646,19 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         this.draftRpcTimeout = String.valueOf(defaults.getDefaultRpcTimeoutMs());
         this.draftAutoTest = defaults.isAutoTestEnabled();
         this.draftAutoTestExit = defaults.isAutoTestExitEnabled();
+        this.draftNoHostMouseGrab = defaults.isNoHostMouseGrab();
+        this.draftRunInBackground = defaults.isRunInBackground();
+        this.draftBackgroundFps = String.valueOf(defaults.getBackgroundFps());
 
         if (hostBox != null) hostBox.setValue(draftHost);
         if (portBox != null) portBox.setValue(draftPort);
         if (tokenBox != null) tokenBox.setValue(draftToken);
         if (ttlBox != null) ttlBox.setValue(draftSessionTtl);
         if (timeoutBox != null) timeoutBox.setValue(draftRpcTimeout);
+        if (bgFpsBox != null) bgFpsBox.setValue(draftBackgroundFps);
         if (authToggle != null) authToggle.setValue(draftAuthEnabled, true);
+        if (noHostGrabToggle != null) noHostGrabToggle.setValue(draftNoHostMouseGrab, true);
+        if (runInBgToggle != null) runInBgToggle.setValue(draftRunInBackground, true);
         if (autoTestToggle != null) autoTestToggle.setValue(draftAutoTest, true);
         if (autoTestExitToggle != null) autoTestExitToggle.setValue(draftAutoTestExit, true);
         refreshDirtyAndValidation(true);

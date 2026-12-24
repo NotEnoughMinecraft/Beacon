@@ -3,13 +3,16 @@ package dev.akkariin.beacon.service.world;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
@@ -37,8 +40,14 @@ public final class PlayerStateService {
 
         result.addProperty("health", player.getHealth());
         result.addProperty("maxHealth", player.getMaxHealth());
+        result.addProperty("absorption", player.getAbsorptionAmount());
         result.addProperty("food", player.getFoodData().getFoodLevel());
         result.addProperty("saturation", player.getFoodData().getSaturationLevel());
+        result.addProperty("airSupply", player.getAirSupply());
+        result.addProperty("maxAirSupply", player.getMaxAirSupply());
+        result.addProperty("hurtTime", player.hurtTime);
+        result.addProperty("fallDistance", player.fallDistance);
+        result.addProperty("attackStrengthScale", player.getAttackStrengthScale(0.5F));
         result.addProperty("xpLevel", player.experienceLevel);
 
         GameType mode = client.gameMode != null ? client.gameMode.getPlayerMode() : null;
@@ -56,7 +65,34 @@ public final class PlayerStateService {
         flags.addProperty("sprinting", player.isSprinting());
         flags.addProperty("swimming", player.isSwimming());
         flags.addProperty("flying", player.getAbilities().flying);
+        flags.addProperty("inWater", player.isInWater());
+        flags.addProperty("inLava", player.isInLava());
+        flags.addProperty("onFire", player.isOnFire());
+        flags.addProperty("usingItem", player.isUsingItem());
+        flags.addProperty("useItemRemainingTicks", player.getUseItemRemainingTicks());
+        flags.addProperty("sleeping", player.isSleeping());
+        flags.addProperty("deadOrDying", player.isDeadOrDying());
+        flags.addProperty("riding", player.isPassenger());
         result.add("flags", flags);
+
+        Entity vehicle = player.getVehicle();
+        if (vehicle != null) {
+            Identifier vehId = BuiltInRegistries.ENTITY_TYPE.getKey(vehicle.getType());
+            result.addProperty("vehicleType", vehId != null ? vehId.toString() : "unknown");
+        } else {
+            result.add("vehicleType", JsonNull.INSTANCE);
+        }
+
+        Screen activeScreen = BeaconCompat.get().getScreen(client);
+        result.addProperty("hasActiveScreen", activeScreen != null);
+        if (activeScreen != null) {
+            result.addProperty("activeScreenClass", activeScreen.getClass().getName());
+        } else {
+            result.add("activeScreenClass", JsonNull.INSTANCE);
+        }
+        result.add("cursorItem", player.containerMenu != null
+                ? InventoryService.describeItemStack(player.containerMenu.getCarried())
+                : JsonNull.INSTANCE);
 
         Inventory inventory = player.getInventory();
         result.addProperty("selectedSlot", inventory.getSelectedSlot());

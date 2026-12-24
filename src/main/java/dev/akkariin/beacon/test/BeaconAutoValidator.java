@@ -363,6 +363,91 @@ public final class BeaconAutoValidator {
             assertEquals("tap", keyRes.get("action").getAsString(), "keyboard action");
         });
 
+        runCheck("R2 autonomous virtual viewport resize (640x360 & 1440x810) + screenshot match", passed, failed, () -> {
+            try {
+                JsonObject setSmall = new JsonObject();
+                setSmall.addProperty("mode", "virtual");
+                setSmall.addProperty("width", 640);
+                setSmall.addProperty("height", 360);
+                setSmall.addProperty("guiScale", 2);
+                JsonObject smallRes = callSuccess(http, baseUrl, token, seq, "beacon/viewport/set", setSmall);
+                assertTrue(smallRes.get("virtualActive").getAsBoolean(), "expected virtualActive=true");
+                assertEquals(640, smallRes.get("width").getAsInt(), "small viewport width");
+                assertEquals(360, smallRes.get("height").getAsInt(), "small viewport height");
+
+                JsonObject shotSmall = callSuccess(http, baseUrl, token, seq, "beacon/screenshot", new JsonObject());
+                verifyPngBase64(shotSmall);
+                assertEquals(640, shotSmall.get("width").getAsInt(), "small screenshot width");
+                assertEquals(360, shotSmall.get("height").getAsInt(), "small screenshot height");
+
+                JsonObject setLarge = new JsonObject();
+                setLarge.addProperty("mode", "virtual");
+                setLarge.addProperty("width", 1440);
+                setLarge.addProperty("height", 810);
+                callSuccess(http, baseUrl, token, seq, "beacon/viewport/set", setLarge);
+
+                JsonObject shotLarge = callSuccess(http, baseUrl, token, seq, "beacon/screenshot", new JsonObject());
+                verifyPngBase64(shotLarge);
+                assertEquals(1440, shotLarge.get("width").getAsInt(), "large screenshot width");
+                assertEquals(810, shotLarge.get("height").getAsInt(), "large screenshot height");
+            } finally {
+                callSuccess(http, baseUrl, token, seq, "beacon/viewport/reset", new JsonObject());
+            }
+        });
+
+        runCheck("R2 autonomous move_relative, persistent held key & runtime isolation", passed, failed, () -> {
+            try {
+                JsonObject rtGet = callSuccess(http, baseUrl, token, seq, "beacon/runtime/get", null);
+                assertTrue(rtGet.get("noHostMouseGrabActive").getAsBoolean(), "noHostMouseGrabActive");
+                assertTrue(rtGet.get("runInBackgroundActive").getAsBoolean(), "runInBackgroundActive");
+
+                JsonObject pBefore = callSuccess(http, baseUrl, token, seq, "beacon/player/get", null);
+                float yawBefore = pBefore.get("yaw").getAsFloat();
+
+                JsonObject moveRel = new JsonObject();
+                moveRel.addProperty("action", "move_relative");
+                moveRel.addProperty("dx", 120.0);
+                moveRel.addProperty("dy", 15.0);
+                JsonObject mrRes = callSuccess(http, baseUrl, token, seq, "beacon/input/mouse", moveRel);
+                assertTrue(mrRes.get("mouseGrabbed").getAsBoolean(), "virtual mouseGrabbed after move_relative");
+                assertTrue(mrRes.get("noHostMouseGrabActive").getAsBoolean(), "noHostMouseGrabActive during move_relative");
+
+                JsonObject pAfter = callSuccess(http, baseUrl, token, seq, "beacon/player/get", null);
+                float yawAfter = pAfter.get("yaw").getAsFloat();
+                assertTrue(Math.abs(yawAfter - yawBefore) > 1.0f,
+                        "expected yaw to change after move_relative (before=" + yawBefore + ", after=" + yawAfter + ")");
+
+                // Persistent held key across separate mutating RPCs (must NOT be wiped by IDLE->ACTIVE_CONTROL)
+                JsonObject pressW = new JsonObject();
+                pressW.addProperty("action", "press");
+                pressW.addProperty("key", "KEY_W");
+                callSuccess(http, baseUrl, token, seq, "beacon/input/keyboard", pressW);
+
+                JsonObject swing = new JsonObject();
+                swing.addProperty("action", "swing_hand");
+                callSuccess(http, baseUrl, token, seq, "beacon/player/control", swing);
+
+                JsonObject rtHeld = callSuccess(http, baseUrl, token, seq, "beacon/runtime/get", null);
+                assertTrue(rtHeld.getAsJsonArray("heldKeys").size() >= 1, "expected W to remain held across RPCs");
+                runOnClientAndWait(client, () -> assertTrue(client.options.keyUp.isDown(),
+                        "expected client.options.keyUp.isDown() to remain true across RPCs"));
+
+                // Local block probe & chat read
+                JsonObject blocksParams = new JsonObject();
+                blocksParams.addProperty("radius", 1);
+                JsonObject blocksRes = callSuccess(http, baseUrl, token, seq, "beacon/world/blocks", blocksParams);
+                assertTrue(blocksRes.getAsJsonArray("blocks").size() > 0, "expected blocks array non-empty");
+
+                JsonObject chatRead = callSuccess(http, baseUrl, token, seq, "beacon/chat/read", null);
+                assertTrue(chatRead.has("messages") && chatRead.get("messages").isJsonArray(), "chat messages array");
+            } finally {
+                JsonObject rel = new JsonObject();
+                rel.addProperty("releaseAllInputs", true);
+                rel.addProperty("releaseHostGrabNow", true);
+                callSuccess(http, baseUrl, token, seq, "beacon/runtime/set", rel);
+            }
+        });
+
         runCheck("R2 beacon/keybindings/list & protected abort key", passed, failed, () -> {
             JsonObject listParams = new JsonObject();
             listParams.addProperty("filter", "abort_ai");

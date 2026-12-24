@@ -163,7 +163,8 @@ class InputAndOverlayTest {
         assertEquals(100.0, scaled.y(), 1e-6);
 
         assertEquals(0, InputService.clampHoldMs(-10));
-        assertEquals(InputService.MAX_HOLD_MS, InputService.clampHoldMs(5000));
+        assertEquals(InputService.MAX_HOLD_MS, InputService.clampHoldMs(20000));
+        assertEquals(5000, InputService.clampHoldMs(5000));
         assertEquals(InputService.DEFAULT_DRAG_STEPS, InputService.clampSteps(0));
         assertEquals(InputService.MAX_DRAG_STEPS, InputService.clampSteps(500));
     }

@@ -2,6 +2,12 @@ package dev.akkariin.beacon.compat;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.blaze3d.platform.Window;
+import org.lwjgl.sdl.SDLMouse;
+import org.lwjgl.sdl.SDLVideo;
+import org.lwjgl.system.MemoryStack;
+
+import java.nio.IntBuffer;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
 import dev.akkariin.beacon.mixin.compat.AbstractContainerScreenAccessor;
@@ -99,6 +105,60 @@ public final class PlatformCompat implements BeaconCompat {
     @Override
     public void dispatchCharTyped(KeyboardHandler handler, long windowHandle, CharacterEvent event) {
         handler.charTyped(windowHandle, event);
+    }
+
+    @Override
+    public void dispatchTextInput(KeyboardHandler handler, long windowHandle, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        handler.textInput(windowHandle, text);
+    }
+
+    @Override
+    public void releaseHostMouseGrab(Window window) {
+        if (window == null) {
+            return;
+        }
+        long handle = window.handle();
+        if (handle != 0L) {
+            SDLMouse.SDL_SetWindowRelativeMouseMode(handle, false);
+            SDLVideo.SDL_SetWindowMouseGrab(handle, false);
+        }
+    }
+
+    @Override
+    public void resizeGameRenderer(Minecraft client, int width, int height) {
+        if (client != null && client.gameRenderer != null && width > 0 && height > 0) {
+            client.gameRenderer.resize(width, height);
+        }
+    }
+
+    @Override
+    public int[] queryRealFramebufferSize(Window window) {
+        if (window == null || window.handle() == 0L) {
+            return new int[]{0, 0};
+        }
+        Window.FramebufferSize fb = window.queryFramebufferSize();
+        return new int[]{Math.max(0, fb.width()), Math.max(0, fb.height())};
+    }
+
+    @Override
+    public int[] queryRealWindowSize(Window window) {
+        if (window == null || window.handle() == 0L) {
+            return new int[]{0, 0};
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer w = stack.mallocInt(1);
+            IntBuffer h = stack.mallocInt(1);
+            SDLVideo.SDL_GetWindowSize(window.handle(), w, h);
+            return new int[]{Math.max(0, w.get(0)), Math.max(0, h.get(0))};
+        }
+    }
+
+    @Override
+    public boolean isWindowMinimized(Window window) {
+        return window != null && window.isIconified();
     }
 
     @Override

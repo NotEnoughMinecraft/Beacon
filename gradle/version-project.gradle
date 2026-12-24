@@ -134,6 +134,8 @@ loom {
 }
 
 tasks.matching { it.name == 'runAutoTestClient' }.configureEach {
+    environment 'ALSOFT_DRIVERS', 'null'
+    environment 'SDL_AUDIO_DRIVER', 'dummy'
     doFirst {
         def cfgFile = rootProject.file("run-test-${mcTag}/config/beacon.json")
         cfgFile.parentFile.mkdirs()

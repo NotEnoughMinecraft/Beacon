@@ -64,7 +64,11 @@ export function createToolRegistry(options = {}) {
       ? tool.buildParams(args)
       : args;
 
-    const result = await ipcClient.callRpc(rpcMethod, rpcParams, tool.callOptions);
+    const callOptions = typeof tool.resolveCallOptions === "function"
+      ? tool.resolveCallOptions(args)
+      : tool.callOptions;
+
+    const result = await ipcClient.callRpc(rpcMethod, rpcParams, callOptions);
     return textJsonResult(result);
   }
 
@@ -137,6 +141,43 @@ function buildToolDefinitions() {
           entityRadius: { type: "number", minimum: 1, maximum: 128, default: 32 },
           entityLimit: { type: "integer", minimum: 1, maximum: 500, default: 50 },
           entityType: { type: "string", description: "Optional entity type id or substring filter." }
+        }
+      }
+    },
+    {
+      name: "beacon_get_blocks",
+      description: "Inspect loaded client-side blocks at a single (x, y, z) coordinate, a bounding box (from/to, max volume 4096), or a cube around the player/center (radius 0..8). Read-only observation helper.",
+      rpcMethod: "beacon/world/blocks",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          x: { type: "integer" },
+          y: { type: "integer" },
+          z: { type: "integer" },
+          from: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y", "z"],
+            properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } }
+          },
+          to: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y", "z"],
+            properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } }
+          },
+          center: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y", "z"],
+            properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } }
+          },
+          radius: { type: "integer", minimum: 0, maximum: 8, default: 3 },
+          excludeAir: { type: "boolean", default: false },
+          filter: { type: "string", description: "Optional substring filter on block ID." },
+          limit: { type: "integer", minimum: 1, maximum: 512, default: 256 }
         }
       }
     },
@@ -283,6 +324,9 @@ function buildToolDefinitions() {
           guiScale: result.guiScale,
           screenClass: result.screenClass ?? null
         };
+        if (result.viewport) {
+          metadata.viewport = result.viewport;
+        }
         if (resolvedSavePath !== null) {
           metadata.savedPath = resolvedSavePath;
         } else if (result.savedPath) {
@@ -346,10 +390,16 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_input_mouse",
-      description: "Send synthetic mouse input (move, click, down, up, scroll, drag) in GUI-scaled or raw window coordinates. Guarded by R5 safety lock.",
+      description: "Send synthetic mouse input (move, move_relative, click, down, up, scroll, drag, release_all) without grabbing/warping the host OS cursor. Works unfocused/minimized and in-world (move_relative turns the camera via MC sensitivity). Guarded by R5 safety lock.",
       rpcMethod: "beacon/input/mouse",
       annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
       requiredFields: ["action"],
+      resolveCallOptions(args) {
+        if (typeof args.holdMs === "number" && Number.isFinite(args.holdMs) && args.holdMs > 0) {
+          return { rpcTimeoutMs: Math.max(15000, Math.min(15000, args.holdMs) + 10000) };
+        }
+        return undefined;
+      },
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -357,7 +407,7 @@ function buildToolDefinitions() {
         properties: {
           action: {
             type: "string",
-            enum: ["move", "click", "down", "up", "scroll", "drag"]
+            enum: ["move", "move_relative", "click", "down", "up", "scroll", "drag", "release_all"]
           },
           coordMode: {
             type: "string",
@@ -366,6 +416,8 @@ function buildToolDefinitions() {
           },
           x: { type: "number" },
           y: { type: "number" },
+          dx: { type: "number", description: "Relative horizontal delta for move_relative (turns camera in-world)." },
+          dy: { type: "number", description: "Relative vertical delta for move_relative (turns camera in-world)." },
           toX: { type: "number" },
           toY: { type: "number" },
           button: {
@@ -376,7 +428,11 @@ function buildToolDefinitions() {
             description: "Mouse button index: 0=left, 1=right, 2=middle (auto-mapped to GLFW 0/1/2 on MC 26.1-26.2 or SDL3 1/3/2 on MC 26.3-26.4)."
           },
           modifiers: { type: "integer", default: 0 },
-          holdMs: { type: "integer", minimum: 0, maximum: 2000, default: 40 },
+          shift: { type: "boolean", default: false },
+          ctrl: { type: "boolean", default: false },
+          alt: { type: "boolean", default: false },
+          super: { type: "boolean", default: false },
+          holdMs: { type: "integer", minimum: 0, maximum: 15000, default: 40 },
           scrollX: { type: "number", default: 0 },
           scrollY: { type: "number", default: 0 },
           steps: { type: "integer", minimum: 1, maximum: 100, default: 10 }
@@ -385,10 +441,16 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_input_keyboard",
-      description: "Send synthetic keyboard input (press, release, tap, type_text) using InputConstants key names, SDL scancodes, or GLFW key codes. Guarded by R5 safety lock.",
+      description: "Send synthetic keyboard input (press, release, tap, type_text, release_all) using InputConstants key names, SDL scancodes, or GLFW key codes. Isolated from host OS keyboard polling and works unfocused/minimized. Guarded by R5 safety lock.",
       rpcMethod: "beacon/input/keyboard",
       annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
       requiredFields: ["action"],
+      resolveCallOptions(args) {
+        if (typeof args.holdMs === "number" && Number.isFinite(args.holdMs) && args.holdMs > 0) {
+          return { rpcTimeoutMs: Math.max(15000, Math.min(15000, args.holdMs) + 10000) };
+        }
+        return undefined;
+      },
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -396,7 +458,7 @@ function buildToolDefinitions() {
         properties: {
           action: {
             type: "string",
-            enum: ["press", "release", "tap", "type_text"]
+            enum: ["press", "release", "tap", "type_text", "release_all"]
           },
           key: { type: ["string", "integer"] },
           keyEncoding: {
@@ -405,9 +467,98 @@ function buildToolDefinitions() {
             default: "name"
           },
           modifiers: { type: "integer", default: 0 },
-          holdMs: { type: "integer", minimum: 0, maximum: 2000, default: 40 },
-          text: { type: "string" }
+          shift: { type: "boolean", default: false },
+          ctrl: { type: "boolean", default: false },
+          alt: { type: "boolean", default: false },
+          super: { type: "boolean", default: false },
+          holdMs: { type: "integer", minimum: 0, maximum: 15000, default: 40 },
+          text: { type: "string" },
+          submit: { type: "boolean", default: false, description: "If true with type_text, also presses Enter afterwards." }
         }
+      }
+    },
+    {
+      name: "beacon_viewport",
+      description: "Get, set, or reset Beacon's browser-like viewport dimensions (width, height, optional guiScale). Defaults to mode='virtual' so Minecraft renders at the exact requested size even when minimized or larger than the OS/Xvfb display, without moving or resizing the host window. Routes 'get' as READ_ONLY and 'set'/'reset' as MUTATING.",
+      annotations: { readOnlyHint: false },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["get", "set", "reset"]
+          },
+          mode: {
+            type: "string",
+            enum: ["virtual", "window"],
+            default: "virtual"
+          },
+          width: { type: "integer", minimum: 320, maximum: 3840 },
+          height: { type: "integer", minimum: 240, maximum: 2160 },
+          guiScale: { type: "integer", minimum: 0, maximum: 8, description: "Optional runtime GUI scale override (0=auto, 1..8)." }
+        }
+      },
+      resolveRpcMethod(args) {
+        if (args.action === "get") return "beacon/viewport/get";
+        if (args.action === "set") return "beacon/viewport/set";
+        if (args.action === "reset") return "beacon/viewport/reset";
+        throw new IpcRpcError("INVALID_PARAMS", `Invalid viewport action '${args.action}'. Expected 'get', 'set', or 'reset'.`);
+      },
+      buildParams(args) {
+        if (args.action === "get" || args.action === "reset") {
+          return {};
+        }
+        if (args.width === undefined || args.height === undefined) {
+          throw new IpcRpcError("INVALID_PARAMS", "viewport 'set' requires 'width' and 'height'");
+        }
+        const params = {
+          mode: args.mode ?? "virtual",
+          width: args.width,
+          height: args.height
+        };
+        if (args.guiScale !== undefined) {
+          params.guiScale = args.guiScale;
+        }
+        return params;
+      }
+    },
+    {
+      name: "beacon_runtime_control",
+      description: "Get or configure autonomous background/no-host-grab runtime controls (noHostMouseGrab, runInBackground, backgroundFps, releaseHostGrabNow, releaseAllInputs) or release all AI-held inputs. Routes 'get' as READ_ONLY and 'set'/'release_all' as MUTATING.",
+      annotations: { readOnlyHint: false },
+      requiredFields: ["action"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: {
+            type: "string",
+            enum: ["get", "set", "release_all"]
+          },
+          noHostMouseGrab: { type: ["boolean", "null"], description: "Override host OS mouse grab suppression (null=auto based on config & AI lease)." },
+          runInBackground: { type: ["boolean", "null"], description: "Override running while minimized/unfocused (null=auto based on config & AI lease)." },
+          backgroundFps: { type: ["integer", "null"], minimum: 0, maximum: 260, description: "Optional FPS cap while unfocused/minimized (0 or null=follow maxFps, else 10..260)." },
+          releaseHostGrabNow: { type: "boolean" },
+          releaseAllInputs: { type: "boolean" }
+        }
+      },
+      resolveRpcMethod(args) {
+        if (args.action === "get") return "beacon/runtime/get";
+        if (args.action === "set" || args.action === "release_all") return "beacon/runtime/set";
+        throw new IpcRpcError("INVALID_PARAMS", `Invalid runtime action '${args.action}'. Expected 'get', 'set', or 'release_all'.`);
+      },
+      buildParams(args) {
+        if (args.action === "get") return {};
+        if (args.action === "release_all") return { releaseAllInputs: true, releaseHostGrabNow: true };
+        const params = {};
+        for (const k of ["noHostMouseGrab", "runInBackground", "backgroundFps", "releaseHostGrabNow", "releaseAllInputs"]) {
+          if (args[k] !== undefined) params[k] = args[k];
+        }
+        return params;
       }
     },
     {
@@ -648,6 +799,20 @@ function buildToolDefinitions() {
       }
     },
     {
+      name: "beacon_chat_read",
+      description: "Read recent chat and system messages captured by Beacon's incoming message ring buffer.",
+      rpcMethod: "beacon/chat/read",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          sinceSeq: { type: "integer", minimum: 0, default: 0 },
+          limit: { type: "integer", minimum: 1, maximum: 500, default: 50 }
+        }
+      }
+    },
+    {
       name: "beacon_fabric_events",
       description: "Inspect registered Fabric API ArrayBackedEvents, handlers, phases, and live invocation trace records.",
       rpcMethod: "beacon/events/fabric",
@@ -698,7 +863,7 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_options_control",
-      description: "Get or set safe Minecraft testing options (pauseOnLostFocus, fov, renderDistance, guiScale, gamma, maxFps, hideGui). Routes 'get' as READ_ONLY and 'set' as MUTATING.",
+      description: "Get or set safe Minecraft testing options (pauseOnLostFocus, fov, renderDistance, guiScale, gamma, maxFps, hideGui, masterVolume, musicVolume, muteAudio). Routes 'get' as READ_ONLY and 'set' as MUTATING.",
       annotations: { readOnlyHint: false },
       requiredFields: ["action"],
       inputSchema: {

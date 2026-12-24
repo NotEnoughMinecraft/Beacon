@@ -47,6 +47,7 @@ public final class WorldAndUiRpcRegistrar {
         ScreenService screenService = new ScreenService();
         InputService inputService = new InputService();
         KeyMappingService keyMappingService = new KeyMappingService();
+        ViewportService viewportService = new ViewportService();
 
         // R1: Player / World / Inventory / Performance / Registries / Player Control
         dispatcher.register("beacon/player/get", ControlMode.READ_ONLY, ctx ->
@@ -62,6 +63,13 @@ public final class WorldAndUiRpcRegistrar {
                     ctx.timeoutMs()
             );
         });
+
+        dispatcher.register("beacon/world/blocks", ControlMode.READ_ONLY, ctx ->
+                clientExecutor.supplyAsync(
+                        () -> worldStateService.getBlocks(client, ctx),
+                        ctx.timeoutMs()
+                )
+        );
 
         dispatcher.register("beacon/inventory/get", ControlMode.READ_ONLY, ctx ->
                 clientExecutor.supplyAsync(() -> inventoryService.getInventory(client), ctx.timeoutMs())
@@ -123,6 +131,27 @@ public final class WorldAndUiRpcRegistrar {
                         () -> keyMappingService.control(client, safetyController, ctx),
                         ctx.timeoutMs()
                 )
+        );
+
+        // Viewport & Autonomous Runtime Control
+        dispatcher.register("beacon/viewport/get", ControlMode.READ_ONLY, ctx ->
+                clientExecutor.supplyAsync(() -> viewportService.getViewport(client), ctx.timeoutMs())
+        );
+
+        dispatcher.register("beacon/viewport/set", ControlMode.MUTATING, ctx ->
+                clientExecutor.supplyAsync(() -> viewportService.setViewport(client, ctx), ctx.timeoutMs())
+        );
+
+        dispatcher.register("beacon/viewport/reset", ControlMode.MUTATING, ctx ->
+                clientExecutor.supplyAsync(() -> viewportService.resetViewport(client), ctx.timeoutMs())
+        );
+
+        dispatcher.register("beacon/runtime/get", ControlMode.READ_ONLY, ctx ->
+                clientExecutor.supplyAsync(() -> viewportService.getRuntime(client), ctx.timeoutMs())
+        );
+
+        dispatcher.register("beacon/runtime/set", ControlMode.MUTATING, ctx ->
+                clientExecutor.supplyAsync(() -> viewportService.setRuntime(client, ctx), ctx.timeoutMs())
         );
     }
 }

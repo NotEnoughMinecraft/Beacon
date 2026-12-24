@@ -15,7 +15,14 @@
   "beacon.config.pill.stopped": "已停止",
   "beacon.config.section.ipc": "IPC 服务",
   "beacon.config.section.safety": "安全与超时",
+  "beacon.config.section.automation": "自主游玩控制",
   "beacon.config.section.testing": "自动化测试",
+  "beacon.config.no_host_mouse_grab": "不锁定主机鼠标",
+  "beacon.config.no_host_mouse_grab.hint": "AI 操控时不捕获或移动宿主机指针",
+  "beacon.config.run_in_background": "后台 / 最小化运行",
+  "beacon.config.run_in_background.hint": "失焦或最小化时不暂停且不降到 10 FPS",
+  "beacon.config.background_fps": "后台帧率上限",
+  "beacon.config.background_fps.hint": "0 跟随最大帧率，或填写 10 – 260",
   "beacon.config.host": "监听地址",
   "beacon.config.host.hint": "绑定的本地回环或网卡地址",
   "beacon.config.port": "监听端口",
@@ -46,5 +53,6 @@
   "beacon.config.error.host": "监听地址不能为空",
   "beacon.config.error.port": "端口须在 0 - 65535 之间",
   "beacon.config.error.ttl": "会话租约须在 %s - %s 之间",
-  "beacon.config.error.timeout": "RPC 超时须在 %s - %s 之间"
+  "beacon.config.error.timeout": "RPC 超时须在 %s - %s 之间",
+  "beacon.config.error.background_fps": "后台帧率须为 0 或 10 - 260"
 }

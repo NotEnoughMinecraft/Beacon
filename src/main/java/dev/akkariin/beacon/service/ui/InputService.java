@@ -1,10 +1,13 @@
 package dev.akkariin.beacon.service.ui;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import dev.akkariin.beacon.compat.BeaconCompat;
+import dev.akkariin.beacon.control.BeaconRuntime;
+import dev.akkariin.beacon.control.VirtualInputState;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
@@ -16,7 +19,6 @@ import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 
 import java.util.HashMap;
@@ -35,7 +37,7 @@ import java.util.concurrent.CompletableFuture;
 public final class InputService {
 
     public static final int DEFAULT_HOLD_MS = 40;
-    public static final int MAX_HOLD_MS = 2000;
+    public static final int MAX_HOLD_MS = 15000;
     public static final int DEFAULT_DRAG_STEPS = 10;
     public static final int MAX_DRAG_STEPS = 100;
 
@@ -47,6 +49,17 @@ public final class InputService {
 
     public CompletableFuture<JsonElement> handleMouse(Minecraft client, RpcContext ctx) {
         String action = ctx.reqString("action").trim().toLowerCase(Locale.ROOT);
+        ClientThreadExecutor executor = ctx.clientExecutor();
+        long timeoutMs = ctx.timeoutMs();
+
+        if ("release_all".equals(action)) {
+            return executor.supplyAsync(() -> {
+                releaseAllVirtualMouseButtons(client);
+                MouseHandlerAccessor acc = (MouseHandlerAccessor) client.mouseHandler;
+                return mouseResponse(client, action, "window", acc.beacon$getXpos(), acc.beacon$getYpos(), 0, 0);
+            }, timeoutMs);
+        }
+
         String coordMode = ctx.optString("coordMode", "gui").trim().toLowerCase(Locale.ROOT);
         if (!"gui".equals(coordMode) && !"window".equals(coordMode)) {
             throw new RpcException(RpcErrorCode.INVALID_PARAMS, "coordMode must be 'gui' or 'window'");
@@ -55,11 +68,28 @@ public final class InputService {
         if (button < 0 || button > 2) {
             throw new RpcException(RpcErrorCode.INVALID_PARAMS, "button must be between 0 and 2");
         }
-        int modifiers = ctx.optInt("modifiers", 0);
+        int modifiers = resolveInputModifiers(ctx);
         int holdMs = clampHoldMs(ctx.optInt("holdMs", DEFAULT_HOLD_MS));
         double scrollX = requireFinite(ctx.optDouble("scrollX", 0.0), "scrollX");
         double scrollY = requireFinite(ctx.optDouble("scrollY", 0.0), "scrollY");
         int steps = clampSteps(ctx.optInt("steps", DEFAULT_DRAG_STEPS));
+
+        if ("move_relative".equals(action)) {
+            if (!ctx.hasParam("dx") && !ctx.hasParam("dy")) {
+                throw new RpcException(RpcErrorCode.INVALID_PARAMS, "move_relative requires 'dx' and/or 'dy'");
+            }
+            double dx = requireFinite(ctx.optDouble("dx", 0.0), "dx");
+            double dy = requireFinite(ctx.optDouble("dy", 0.0), "dy");
+            return executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
+                WindowCoords coords = moveMouseRelative(client, dx, dy);
+                JsonObject res = mouseResponse(client, action, "relative", coords.x(), coords.y(), button, 0);
+                res.addProperty("dx", dx);
+                res.addProperty("dy", dy);
+                return (JsonElement) res;
+            }, timeoutMs);
+        }
+
         boolean hasX = ctx.hasParam("x");
         boolean hasY = ctx.hasParam("y");
         if (hasX != hasY) {
@@ -78,48 +108,51 @@ public final class InputService {
         double rawToX = "drag".equals(action) ? requireFinite(ctx.reqDouble("toX"), "toX") : rawX;
         double rawToY = "drag".equals(action) ? requireFinite(ctx.reqDouble("toY"), "toY") : rawY;
 
-        ClientThreadExecutor executor = ctx.clientExecutor();
-        long timeoutMs = ctx.timeoutMs();
-
         return switch (action) {
             case "move" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
                 WindowCoords coords = toWindowCoords(client, coordMode, rawX, rawY);
-                moveMouse(client, coords.x(), coords.y(), false, button, modifiers);
-                return mouseResponse(action, coordMode, coords.x(), coords.y(), button, 0);
+                moveMouse(client, coords.x(), coords.y());
+                return mouseResponse(client, action, coordMode, coords.x(), coords.y(), button, 0);
             }, timeoutMs);
             case "down" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
                 WindowCoords coords = resolveOrCurrentCoords(client, coordMode, hasXY, rawX, rawY);
                 if (hasXY) {
-                    moveMouse(client, coords.x(), coords.y(), false, button, modifiers);
+                    moveMouse(client, coords.x(), coords.y());
                 }
                 dispatchMouseButton(client, button, modifiers, InputConstants.PRESS);
-                return mouseResponse(action, coordMode, coords.x(), coords.y(), button, 0);
+                return mouseResponse(client, action, coordMode, coords.x(), coords.y(), button, 0);
             }, timeoutMs);
             case "up" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
                 WindowCoords coords = resolveOrCurrentCoords(client, coordMode, hasXY, rawX, rawY);
                 if (hasXY) {
-                    moveMouse(client, coords.x(), coords.y(), false, button, modifiers);
+                    moveMouse(client, coords.x(), coords.y());
                 }
                 dispatchMouseButton(client, button, modifiers, InputConstants.RELEASE);
-                return mouseResponse(action, coordMode, coords.x(), coords.y(), button, 0);
+                return mouseResponse(client, action, coordMode, coords.x(), coords.y(), button, 0);
             }, timeoutMs);
             case "scroll" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
                 WindowCoords coords = resolveOrCurrentCoords(client, coordMode, hasXY, rawX, rawY);
                 if (hasXY) {
-                    moveMouse(client, coords.x(), coords.y(), false, button, modifiers);
+                    moveMouse(client, coords.x(), coords.y());
                 }
                 try (var ignored = SyntheticInputContext.enter()) {
                     BeaconCompat.get().dispatchMouseScroll(client.mouseHandler, client.getWindow().handle(), scrollX, scrollY);
                 }
-                JsonObject res = mouseResponse(action, coordMode, coords.x(), coords.y(), button, 0);
+                client.getFramerateLimitTracker().onInputReceived();
+                JsonObject res = mouseResponse(client, action, coordMode, coords.x(), coords.y(), button, 0);
                 res.addProperty("scrollX", scrollX);
                 res.addProperty("scrollY", scrollY);
                 return res;
             }, timeoutMs);
             case "click" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
                 WindowCoords coords = resolveOrCurrentCoords(client, coordMode, hasXY, rawX, rawY);
                 if (hasXY) {
-                    moveMouse(client, coords.x(), coords.y(), false, button, modifiers);
+                    moveMouse(client, coords.x(), coords.y());
                 }
                 dispatchMouseButton(client, button, modifiers, InputConstants.PRESS);
                 if (holdMs <= 0) {
@@ -129,14 +162,14 @@ public final class InputService {
             }, timeoutMs).thenCompose(coords -> {
                 if (holdMs <= 0) {
                     return CompletableFuture.completedFuture(
-                            mouseResponse(action, coordMode, coords.x(), coords.y(), button, 0)
+                            mouseResponse(client, action, coordMode, coords.x(), coords.y(), button, 0)
                     );
                 }
                 return executor.scheduleOnClientThread(
                         () -> dispatchMouseButton(client, button, modifiers, InputConstants.RELEASE),
                         holdMs,
                         timeoutMs
-                ).thenApply(v -> mouseResponse(action, coordMode, coords.x(), coords.y(), button, holdMs));
+                ).thenApply(v -> mouseResponse(client, action, coordMode, coords.x(), coords.y(), button, holdMs));
             });
             case "drag" -> performDrag(
                     client, executor, timeoutMs, coordMode,
@@ -162,9 +195,10 @@ public final class InputService {
     ) {
         long stepDelayMs = holdMs > 0 ? Math.max(1L, holdMs / steps) : 0L;
         CompletableFuture<WindowCoords[]> startFuture = executor.supplyAsync(() -> {
+            BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
             WindowCoords start = toWindowCoords(client, coordMode, rawX, rawY);
             WindowCoords end = toWindowCoords(client, coordMode, rawToX, rawToY);
-            moveMouse(client, start.x(), start.y(), false, button, modifiers);
+            moveMouse(client, start.x(), start.y());
             dispatchMouseButton(client, button, modifiers, InputConstants.PRESS);
             return new WindowCoords[]{start, end};
         }, timeoutMs);
@@ -178,7 +212,7 @@ public final class InputService {
                 double ix = start.x() + (end.x() - start.x()) * t;
                 double iy = start.y() + (end.y() - start.y()) * t;
                 chain = chain.thenCompose(v -> executor.scheduleOnClientThread(
-                        () -> moveMouse(client, ix, iy, true, button, modifiers),
+                        () -> moveMouse(client, ix, iy),
                         stepDelayMs,
                         timeoutMs
                 ));
@@ -187,7 +221,7 @@ public final class InputService {
                     () -> dispatchMouseButton(client, button, modifiers, InputConstants.RELEASE),
                     timeoutMs
             )).thenApply(v -> {
-                JsonObject res = mouseResponse("drag", coordMode, end.x(), end.y(), button, holdMs);
+                JsonObject res = mouseResponse(client, "drag", coordMode, end.x(), end.y(), button, holdMs);
                 res.addProperty("startWindowX", start.x());
                 res.addProperty("startWindowY", start.y());
                 res.addProperty("steps", steps);
@@ -198,22 +232,42 @@ public final class InputService {
 
     public CompletableFuture<JsonElement> handleKeyboard(Minecraft client, RpcContext ctx) {
         String action = ctx.reqString("action").trim().toLowerCase(Locale.ROOT);
-        int modifiers = ctx.optInt("modifiers", 0);
+        int modifiers = resolveInputModifiers(ctx);
         int holdMs = clampHoldMs(ctx.optInt("holdMs", DEFAULT_HOLD_MS));
         ClientThreadExecutor executor = ctx.clientExecutor();
         long timeoutMs = ctx.timeoutMs();
 
+        if ("release_all".equals(action)) {
+            return executor.supplyAsync(() -> {
+                releaseAllVirtualKeys(client);
+                JsonObject res = new JsonObject();
+                res.addProperty("action", "release_all");
+                res.add("heldKeys", jsonStringArray(BeaconRuntime.virtualInput().getHeldKeyNames()));
+                res.addProperty("windowActive", client.isWindowActive());
+                return (JsonElement) res;
+            }, timeoutMs);
+        }
+
         if ("type_text".equals(action)) {
             String text = ctx.hasParam("text") ? ctx.optString("text", "") : "";
+            boolean submit = ctx.optBoolean("submit", false);
             return executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
                 long handle = client.getWindow().handle();
                 try (var ignored = SyntheticInputContext.enter()) {
-                    text.codePoints().forEach(cp ->
-                            BeaconCompat.get().dispatchCharTyped(client.keyboardHandler, handle, new CharacterEvent(cp)));
+                    BeaconCompat.get().dispatchTextInput(client.keyboardHandler, handle, text);
+                    if (submit) {
+                        ResolvedKey enter = resolveKey("ENTER", "name");
+                        dispatchKey(client, enter, 0, InputConstants.PRESS, false);
+                        dispatchKey(client, enter, 0, InputConstants.RELEASE, false);
+                    }
                 }
+                client.getFramerateLimitTracker().onInputReceived();
                 JsonObject res = new JsonObject();
                 res.addProperty("action", "type_text");
                 res.addProperty("codePoints", text.codePointCount(0, text.length()));
+                res.addProperty("submitted", submit);
+                res.addProperty("windowActive", client.isWindowActive());
                 return (JsonElement) res;
             }, timeoutMs);
         }
@@ -224,28 +278,38 @@ public final class InputService {
 
         return switch (action) {
             case "press" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
+                BeaconRuntime.virtualInput().onKeyPress(resolved.scancode(), resolved.canonicalName());
                 dispatchKey(client, resolved, modifiers, InputConstants.PRESS, false);
-                return keyboardResponse(action, resolved, keyEncoding, 0);
+                return keyboardResponse(client, action, resolved, keyEncoding, 0);
             }, timeoutMs);
             case "release" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
+                BeaconRuntime.virtualInput().onKeyRelease(resolved.scancode());
                 dispatchKey(client, resolved, modifiers, InputConstants.RELEASE, false);
-                return keyboardResponse(action, resolved, keyEncoding, 0);
+                return keyboardResponse(client, action, resolved, keyEncoding, 0);
             }, timeoutMs);
             case "tap" -> executor.supplyAsync(() -> {
+                BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
+                BeaconRuntime.virtualInput().onKeyPress(resolved.scancode(), resolved.canonicalName());
                 dispatchKey(client, resolved, modifiers, InputConstants.PRESS, false);
                 if (holdMs <= 0) {
+                    BeaconRuntime.virtualInput().onKeyRelease(resolved.scancode());
                     dispatchKey(client, resolved, modifiers, InputConstants.RELEASE, false);
                 }
                 return null;
             }, timeoutMs).thenCompose(ignored -> {
                 if (holdMs <= 0) {
-                    return CompletableFuture.completedFuture(keyboardResponse(action, resolved, keyEncoding, 0));
+                    return CompletableFuture.completedFuture(keyboardResponse(client, action, resolved, keyEncoding, 0));
                 }
                 return executor.scheduleOnClientThread(
-                        () -> dispatchKey(client, resolved, modifiers, InputConstants.RELEASE, false),
+                        () -> {
+                            BeaconRuntime.virtualInput().onKeyRelease(resolved.scancode());
+                            dispatchKey(client, resolved, modifiers, InputConstants.RELEASE, false);
+                        },
                         holdMs,
                         timeoutMs
-                ).thenApply(v -> keyboardResponse(action, resolved, keyEncoding, holdMs));
+                ).thenApply(v -> keyboardResponse(client, action, resolved, keyEncoding, holdMs));
             });
             default -> throw new RpcException(
                     RpcErrorCode.INVALID_PARAMS,
@@ -254,14 +318,67 @@ public final class InputService {
         };
     }
 
-    private static void moveMouse(
-            Minecraft client,
-            double windowX,
-            double windowY,
-            boolean dragging,
-            int button,
-            int modifiers
-    ) {
+    public static void releaseAllVirtualInputs(Minecraft client) {
+        releaseAllVirtualKeys(client);
+        releaseAllVirtualMouseButtons(client);
+    }
+
+    public static void releaseAllVirtualKeys(Minecraft client) {
+        if (client == null || client.getWindow() == null) {
+            BeaconRuntime.virtualInput().clearAllInputs();
+            return;
+        }
+        VirtualInputState vi = BeaconRuntime.virtualInput();
+        var heldCodes = vi.getHeldKeyCodes();
+        var backend = BeaconCompat.get().inputBackend();
+        try (var ignored = SyntheticInputContext.enter()) {
+            for (int code : heldCodes) {
+                vi.onKeyRelease(code);
+                String encoding = backend == BeaconCompat.InputBackend.GLFW ? "glfw" : "sdl_scancode";
+                try {
+                    ResolvedKey rk = resolveKey(String.valueOf(code), encoding, backend);
+                    dispatchKey(client, rk, 0, InputConstants.RELEASE, false);
+                } catch (Throwable ignoredKey) {
+                    KeyEvent ev = BeaconCompat.get().createKeyEvent(code, code, 0, false);
+                    BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, client.getWindow().handle(), InputConstants.RELEASE, ev);
+                }
+            }
+        }
+    }
+
+    public static void releaseAllVirtualMouseButtons(Minecraft client) {
+        if (client == null || client.getWindow() == null) {
+            BeaconRuntime.virtualInput().clearAllInputs();
+            return;
+        }
+        VirtualInputState vi = BeaconRuntime.virtualInput();
+        var heldButtons = vi.getHeldMouseButtons();
+        try (var ignored = SyntheticInputContext.enter()) {
+            for (int btn : heldButtons) {
+                vi.onMouseButtonUp(btn);
+                MouseButtonInfo info = new MouseButtonInfo(toNativeMouseButton(btn), 0);
+                BeaconCompat.get().dispatchMouseButton(client.mouseHandler, client.getWindow().handle(), info, InputConstants.RELEASE);
+            }
+        }
+    }
+
+    private static int resolveInputModifiers(RpcContext ctx) {
+        int explicit = ctx.optInt("modifiers", 0);
+        boolean shift = ctx.optBoolean("shift", false);
+        boolean ctrl = ctx.optBoolean("ctrl", false);
+        boolean alt = ctx.optBoolean("alt", false);
+        boolean superKey = ctx.optBoolean("super", false);
+        return BeaconRuntime.virtualInput().resolveModifierMask(
+                BeaconCompat.get().inputBackend(),
+                explicit,
+                shift,
+                ctrl,
+                alt,
+                superKey
+        );
+    }
+
+    private static void moveMouse(Minecraft client, double windowX, double windowY) {
         Window window = client.getWindow();
         long handle = window.handle();
         MouseHandler mh = client.mouseHandler;
@@ -275,38 +392,83 @@ public final class InputService {
 
         try (var ignored = SyntheticInputContext.enter()) {
             BeaconCompat.get().dispatchMouseMove(mh, handle, windowX, windowY, dx, dy);
-            if (!client.isWindowActive()) {
-                Screen screen = BeaconCompat.get().getScreen(client);
-                if (screen != null) {
-                    double scaledX = MouseHandler.getScaledXPos(window, windowX);
-                    double scaledY = MouseHandler.getScaledYPos(window, windowY);
-                    screen.mouseMoved(scaledX, scaledY);
-                    if (dragging) {
-                        double scaledDx = MouseHandler.getScaledXPos(window, dx);
-                        double scaledDy = MouseHandler.getScaledYPos(window, dy);
-                        screen.mouseDragged(
-                                new MouseButtonEvent(scaledX, scaledY, new MouseButtonInfo(toNativeMouseButton(button), modifiers)),
-                                scaledDx,
-                                scaledDy
-                        );
-                    }
-                    screen.afterMouseMove();
-                } else if (client.player != null && acc.beacon$isMouseGrabbed()) {
-                    acc.beacon$setAccumulatedDX(acc.beacon$getAccumulatedDX() + dx);
-                    acc.beacon$setAccumulatedDY(acc.beacon$getAccumulatedDY() + dy);
-                    acc.beacon$invokeTurnPlayer(0.016);
-                }
-            }
+            mh.handleAccumulatedMovement();
         }
+        BeaconRuntime.virtualInput().setVirtualCursor(windowX, windowY);
+        client.getFramerateLimitTracker().onInputReceived();
+    }
+
+    private static WindowCoords moveMouseRelative(Minecraft client, double dx, double dy) {
+        Window window = client.getWindow();
+        long handle = window.handle();
+        MouseHandler mh = client.mouseHandler;
+        MouseHandlerAccessor acc = (MouseHandlerAccessor) mh;
+        Screen screen = BeaconCompat.get().getScreen(client);
+
+        if (screen == null && !acc.beacon$isMouseGrabbed()) {
+            double midX = window.getScreenWidth() / 2.0;
+            double midY = window.getScreenHeight() / 2.0;
+            acc.beacon$setMouseGrabbed(true);
+            acc.beacon$setXpos(midX);
+            acc.beacon$setYpos(midY);
+            BeaconRuntime.virtualInput().setVirtualMouseGrabbed(true);
+            BeaconRuntime.virtualInput().setVirtualCursor(midX, midY);
+        }
+
+        double prevX = acc.beacon$getXpos();
+        double prevY = acc.beacon$getYpos();
+        double targetX = prevX + dx;
+        double targetY = prevY + dy;
+        acc.beacon$setIgnoreFirstMove(false);
+
+        try (var ignored = SyntheticInputContext.enter()) {
+            BeaconCompat.get().dispatchMouseMove(mh, handle, targetX, targetY, dx, dy);
+            mh.handleAccumulatedMovement();
+        }
+
+        if (screen == null && acc.beacon$isMouseGrabbed()) {
+            // Keep virtual cursor centered in-world so unbounded relative turning never drifts off range.
+            double midX = window.getScreenWidth() / 2.0;
+            double midY = window.getScreenHeight() / 2.0;
+            acc.beacon$setXpos(midX);
+            acc.beacon$setYpos(midY);
+            targetX = midX;
+            targetY = midY;
+        }
+        BeaconRuntime.virtualInput().setVirtualCursor(targetX, targetY);
+        client.getFramerateLimitTracker().onInputReceived();
+        return new WindowCoords(targetX, targetY);
     }
 
     private static void dispatchMouseButton(Minecraft client, int button, int modifiers, int action) {
         long handle = client.getWindow().handle();
         MouseHandler mh = client.mouseHandler;
+        MouseHandlerAccessor acc = (MouseHandlerAccessor) mh;
+        Screen screen = BeaconCompat.get().getScreen(client);
+
+        if (action == InputConstants.PRESS) {
+            BeaconRuntime.virtualInput().onMouseButtonDown(button);
+            if (screen == null && !acc.beacon$isMouseGrabbed()) {
+                // Logically enter gameplay mouse-capture without grabbing/warping the host OS cursor
+                // or imposing vanilla's 10000-tick focus-click missTime penalty.
+                double midX = client.getWindow().getScreenWidth() / 2.0;
+                double midY = client.getWindow().getScreenHeight() / 2.0;
+                acc.beacon$setMouseGrabbed(true);
+                acc.beacon$setXpos(midX);
+                acc.beacon$setYpos(midY);
+                acc.beacon$setIgnoreFirstMove(false);
+                BeaconRuntime.virtualInput().setVirtualMouseGrabbed(true);
+                BeaconRuntime.virtualInput().setVirtualCursor(midX, midY);
+            }
+        } else if (action == InputConstants.RELEASE) {
+            BeaconRuntime.virtualInput().onMouseButtonUp(button);
+        }
+
         MouseButtonInfo info = new MouseButtonInfo(toNativeMouseButton(button), modifiers);
         try (var ignored = SyntheticInputContext.enter()) {
             BeaconCompat.get().dispatchMouseButton(mh, handle, info, action);
         }
+        client.getFramerateLimitTracker().onInputReceived();
     }
 
     /**
@@ -535,6 +697,7 @@ public final class InputService {
     }
 
     private static JsonObject mouseResponse(
+            Minecraft client,
             String action,
             String coordMode,
             double windowX,
@@ -555,10 +718,25 @@ public final class InputService {
             res.addProperty("sdlButton", toSdlMouseButton(button));
         }
         res.addProperty("holdMs", holdMs);
+        if (client != null) {
+            res.addProperty("windowActive", client.isWindowActive());
+            boolean grabbed = client.mouseHandler instanceof MouseHandlerAccessor acc && acc.beacon$isMouseGrabbed();
+            res.addProperty("mouseGrabbed", grabbed);
+            res.addProperty("virtualMouseGrabbed", BeaconRuntime.virtualInput().isVirtualMouseGrabbed());
+            res.addProperty("noHostMouseGrabActive", BeaconRuntime.shouldSuppressHostMouseGrab());
+            JsonArray buttons = new JsonArray();
+            BeaconRuntime.virtualInput().getHeldMouseButtons().forEach(buttons::add);
+            res.add("heldMouseButtons", buttons);
+            if (client.player != null && BeaconCompat.get().getScreen(client) == null) {
+                res.addProperty("yaw", client.player.getYRot());
+                res.addProperty("pitch", client.player.getXRot());
+            }
+        }
         return res;
     }
 
     private static JsonElement keyboardResponse(
+            Minecraft client,
             String action,
             ResolvedKey resolved,
             String keyEncoding,
@@ -571,7 +749,20 @@ public final class InputService {
         res.addProperty("keycode", resolved.keycode());
         res.addProperty("keyEncoding", keyEncoding);
         res.addProperty("holdMs", holdMs);
+        if (client != null) {
+            res.addProperty("windowActive", client.isWindowActive());
+            res.addProperty("noHostMouseGrabActive", BeaconRuntime.shouldSuppressHostMouseGrab());
+            res.add("heldKeys", jsonStringArray(BeaconRuntime.virtualInput().getHeldKeyNames()));
+        }
         return res;
+    }
+
+    private static JsonArray jsonStringArray(java.util.List<String> values) {
+        JsonArray arr = new JsonArray();
+        for (String v : values) {
+            arr.add(v);
+        }
+        return arr;
     }
 
     // Pure SDL3 <-> GLFW key tables (kept standalone from GL/SDL runtime initialization)

@@ -34,6 +34,10 @@ public final class BeaconConfig {
     public static final long DEFAULT_RPC_TIMEOUT_MS = 10_000L;
     public static final long MAX_RPC_TIMEOUT_MS = 300_000L;
 
+    public static final int DEFAULT_BACKGROUND_FPS = 0;
+    public static final int MIN_BACKGROUND_FPS = 10;
+    public static final int MAX_BACKGROUND_FPS = 260;
+
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -50,6 +54,9 @@ public final class BeaconConfig {
     private volatile long defaultRpcTimeoutMs;
     private volatile boolean autoTest;
     private volatile boolean autoTestExit;
+    private volatile boolean noHostMouseGrab;
+    private volatile boolean runInBackground;
+    private volatile int backgroundFps;
 
     public BeaconConfig(
             String host,
@@ -60,7 +67,7 @@ public final class BeaconConfig {
             long defaultSessionTtlMs,
             long defaultRpcTimeoutMs
     ) {
-        this(host, port, token, authEnabled, abortKey, defaultSessionTtlMs, defaultRpcTimeoutMs, false, false);
+        this(host, port, token, authEnabled, abortKey, defaultSessionTtlMs, defaultRpcTimeoutMs, false, false, true, true, DEFAULT_BACKGROUND_FPS);
     }
 
     public BeaconConfig(
@@ -74,6 +81,23 @@ public final class BeaconConfig {
             boolean autoTest,
             boolean autoTestExit
     ) {
+        this(host, port, token, authEnabled, abortKey, defaultSessionTtlMs, defaultRpcTimeoutMs, autoTest, autoTestExit, true, true, DEFAULT_BACKGROUND_FPS);
+    }
+
+    public BeaconConfig(
+            String host,
+            int port,
+            String token,
+            boolean authEnabled,
+            String abortKey,
+            long defaultSessionTtlMs,
+            long defaultRpcTimeoutMs,
+            boolean autoTest,
+            boolean autoTestExit,
+            boolean noHostMouseGrab,
+            boolean runInBackground,
+            int backgroundFps
+    ) {
         this.host = (host == null || host.isBlank()) ? DEFAULT_HOST : host.trim();
         this.port = port < 0 || port > 65535 ? DEFAULT_PORT : port;
         String normalizedToken = token == null ? "" : token.trim();
@@ -85,6 +109,9 @@ public final class BeaconConfig {
         this.defaultRpcTimeoutMs = clampRpcTimeout(defaultRpcTimeoutMs);
         this.autoTest = autoTest;
         this.autoTestExit = autoTestExit;
+        this.noHostMouseGrab = noHostMouseGrab;
+        this.runInBackground = runInBackground;
+        this.backgroundFps = clampBackgroundFps(backgroundFps);
     }
 
     public static BeaconConfig createDefault() {
@@ -97,7 +124,10 @@ public final class BeaconConfig {
                 DEFAULT_SESSION_TTL_MS,
                 DEFAULT_RPC_TIMEOUT_MS,
                 false,
-                false
+                false,
+                true,
+                true,
+                DEFAULT_BACKGROUND_FPS
         );
     }
 
@@ -111,8 +141,18 @@ public final class BeaconConfig {
                 DEFAULT_SESSION_TTL_MS,
                 DEFAULT_RPC_TIMEOUT_MS,
                 false,
-                false
+                false,
+                true,
+                true,
+                DEFAULT_BACKGROUND_FPS
         );
+    }
+
+    public static int clampBackgroundFps(int value) {
+        if (value <= 0) {
+            return DEFAULT_BACKGROUND_FPS;
+        }
+        return Math.clamp(value, MIN_BACKGROUND_FPS, MAX_BACKGROUND_FPS);
     }
 
     public static long clampSessionTtl(long value) {
@@ -138,6 +178,9 @@ public final class BeaconConfig {
         long rpcTimeoutMs = DEFAULT_RPC_TIMEOUT_MS;
         boolean autoTest = false;
         boolean autoTestExit = false;
+        boolean noHostMouseGrab = true;
+        boolean runInBackground = true;
+        int backgroundFps = DEFAULT_BACKGROUND_FPS;
 
         boolean fileExisted = Files.isRegularFile(configFile);
         if (fileExisted) {
@@ -153,6 +196,9 @@ public final class BeaconConfig {
                     rpcTimeoutMs = readLong(obj, "defaultRpcTimeoutMs", rpcTimeoutMs);
                     autoTest = readBoolean(obj, "autoTest", autoTest);
                     autoTestExit = readBoolean(obj, "autoTestExit", autoTestExit);
+                    noHostMouseGrab = readBoolean(obj, "noHostMouseGrab", noHostMouseGrab);
+                    runInBackground = readBoolean(obj, "runInBackground", runInBackground);
+                    backgroundFps = readInt(obj, "backgroundFps", backgroundFps);
                 }
             } catch (Exception ignored) {
                 // Fall back cleanly to defaults if beacon.json is unreadable or malformed.
@@ -168,7 +214,10 @@ public final class BeaconConfig {
                 sessionTtlMs,
                 rpcTimeoutMs,
                 autoTest,
-                autoTestExit
+                autoTestExit,
+                noHostMouseGrab,
+                runInBackground,
+                backgroundFps
         );
 
         if (!fileExisted) {
@@ -188,7 +237,10 @@ public final class BeaconConfig {
                 defaultSessionTtlMs,
                 defaultRpcTimeoutMs,
                 autoTest,
-                autoTestExit
+                autoTestExit,
+                noHostMouseGrab,
+                runInBackground,
+                backgroundFps
         );
         clone.token = this.token;
         return clone;
@@ -215,6 +267,9 @@ public final class BeaconConfig {
         this.defaultRpcTimeoutMs = updated.defaultRpcTimeoutMs;
         this.autoTest = updated.autoTest;
         this.autoTestExit = updated.autoTestExit;
+        this.noHostMouseGrab = updated.noHostMouseGrab;
+        this.runInBackground = updated.runInBackground;
+        this.backgroundFps = updated.backgroundFps;
 
         boolean effectiveTokenChanged = false;
         if (tokenConfigChanged) {
@@ -241,6 +296,9 @@ public final class BeaconConfig {
         this.defaultRpcTimeoutMs = snapshot.defaultRpcTimeoutMs;
         this.autoTest = snapshot.autoTest;
         this.autoTestExit = snapshot.autoTestExit;
+        this.noHostMouseGrab = snapshot.noHostMouseGrab;
+        this.runInBackground = snapshot.runInBackground;
+        this.backgroundFps = snapshot.backgroundFps;
     }
 
     public JsonObject toJson() {
@@ -254,6 +312,9 @@ public final class BeaconConfig {
         obj.addProperty("defaultRpcTimeoutMs", defaultRpcTimeoutMs);
         obj.addProperty("autoTest", autoTest);
         obj.addProperty("autoTestExit", autoTestExit);
+        obj.addProperty("noHostMouseGrab", noHostMouseGrab);
+        obj.addProperty("runInBackground", runInBackground);
+        obj.addProperty("backgroundFps", backgroundFps);
         return obj;
     }
 
@@ -334,6 +395,18 @@ public final class BeaconConfig {
 
     public boolean isAutoTestExitEnabled() {
         return autoTestExit;
+    }
+
+    public boolean isNoHostMouseGrab() {
+        return noHostMouseGrab;
+    }
+
+    public boolean isRunInBackground() {
+        return runInBackground;
+    }
+
+    public int getBackgroundFps() {
+        return backgroundFps;
     }
 
     private static String readString(JsonObject obj, String key, String fallback) {

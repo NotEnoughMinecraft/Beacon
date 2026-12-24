@@ -118,6 +118,21 @@ public final class ChatService {
         return result;
     }
 
+    public JsonObject read(RpcContext ctx) {
+        long sinceSeq = Math.max(0L, ctx.optLong("sinceSeq", 0L));
+        int limit = Math.clamp(ctx.optInt("limit", 50), 1, DEFAULT_CAPACITY);
+        List<ChatMessageEntry> messages = getMessagesSince(sinceSeq, limit);
+        JsonObject res = new JsonObject();
+        res.addProperty("latestSeq", getLatestSeq());
+        res.addProperty("returned", messages.size());
+        JsonArray arr = new JsonArray();
+        for (ChatMessageEntry entry : messages) {
+            arr.add(entry.toJson());
+        }
+        res.add("messages", arr);
+        return res;
+    }
+
     public CompletableFuture<JsonObject> send(RpcContext ctx) {
         String message = ctx.reqString("message");
         int requestedWaitMs = ctx.optInt("waitForFeedbackMs", DEFAULT_WAIT_MS);

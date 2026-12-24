@@ -5,7 +5,9 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "MixinKeyboard",
-    "MixinMouse"
+    "MixinMouse",
+    "MixinWindow",
+    "MixinInputConstants"
   ],
   "injectors": {
     "defaultRequire": 1

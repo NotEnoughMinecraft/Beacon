@@ -2,6 +2,7 @@ package dev.akkariin.beacon.service.world;
 
 import com.google.gson.JsonObject;
 import dev.akkariin.beacon.compat.BeaconCompat;
+import dev.akkariin.beacon.control.BeaconRuntime;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
@@ -36,6 +37,7 @@ public final class PlayerControlService {
         if (player == null || level == null) {
             throw new RpcException(RpcErrorCode.NOT_IN_WORLD, "Player is not currently in a world");
         }
+        BeaconRuntime.markAiActivityAndReleaseHostGrab(client);
 
         return switch (action) {
             case "set_hotbar_slot" -> setHotbarSlot(player, ctx.reqInt("slot"));
