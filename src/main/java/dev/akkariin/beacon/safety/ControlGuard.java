@@ -9,11 +9,17 @@ public final class ControlGuard implements AutoCloseable {
 
     private final SafetyController controller;
     private final String action;
+    private final boolean tracksActiveCount;
     private final AtomicBoolean released = new AtomicBoolean(false);
 
     ControlGuard(SafetyController controller, String action) {
+        this(controller, action, true);
+    }
+
+    ControlGuard(SafetyController controller, String action, boolean tracksActiveCount) {
         this.controller = controller;
         this.action = action;
+        this.tracksActiveCount = tracksActiveCount;
     }
 
     public String getAction() {
@@ -26,7 +32,7 @@ public final class ControlGuard implements AutoCloseable {
 
     @Override
     public void close() {
-        if (released.compareAndSet(false, true)) {
+        if (released.compareAndSet(false, true) && tracksActiveCount) {
             controller.releaseControl(this);
         }
     }

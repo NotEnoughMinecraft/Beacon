@@ -1019,7 +1019,7 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_control_session",
-      description: "Manage a continuous AI control session (begin, end, heartbeat) keeping the R5 anti-interference overlay and player input lock active across multiple steps.",
+      description: "Manage AI control state (begin, heartbeat, end, release). Any controlling tool automatically activates a rolling control lease until timeout; call action='end' or 'release' to explicitly declare you are done controlling and return control to the player immediately.",
       rpcMethod: "beacon/safety/session",
       annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
       requiredFields: ["action"],
@@ -1030,7 +1030,7 @@ function buildToolDefinitions() {
         properties: {
           action: {
             type: "string",
-            enum: ["begin", "end", "heartbeat"]
+            enum: ["begin", "end", "release", "heartbeat"]
           },
           label: { type: "string" },
           ttlMs: { type: "integer", minimum: 1000, maximum: 30000, default: 15000 },

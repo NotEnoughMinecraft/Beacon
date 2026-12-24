@@ -253,6 +253,16 @@ public final class ScreenService {
             clickX = aw.getX() + aw.getWidth() / 2.0;
             clickY = aw.getY() + aw.getHeight() / 2.0;
         }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getWindow() != null) {
+            var win = mc.getWindow();
+            InputService.WindowCoords winCoords = InputService.scaleGuiToWindow(
+                    clickX, clickY,
+                    win.getScreenWidth(), win.getScreenHeight(),
+                    win.getGuiScaledWidth(), win.getGuiScaledHeight()
+            );
+            BeaconRuntime.virtualInput().recordMouseClick(winCoords.x(), winCoords.y(), 0);
+        }
         MouseButtonEvent event = new MouseButtonEvent(clickX, clickY, new MouseButtonInfo(InputService.toNativeMouseButton(0), 0));
         boolean clicked;
         try (var ignored = SyntheticInputContext.enter()) {

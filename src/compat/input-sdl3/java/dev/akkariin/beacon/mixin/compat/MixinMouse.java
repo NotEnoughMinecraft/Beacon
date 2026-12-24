@@ -61,13 +61,21 @@ public class MixinMouse {
         }
         if (BeaconKeyMappings.matchesAbortMouse(info)) {
             if (action == InputConstants.PRESS) {
-                safety.toggleAbort("hotkey");
+                safety.triggerAbort("hotkey");
             }
             ci.cancel();
             return;
         }
         if (safety.isInputBlocked()) {
             ci.cancel();
+            return;
+        }
+        if (action == InputConstants.PRESS
+                && BeaconCompat.get().getScreen(this.minecraft) == null
+                && !BeaconRuntime.shouldSuppressHostMouseGrab()
+                && BeaconRuntime.virtualInput().consumeHostMouseGrabReleasedForAi()) {
+            this.mouseGrabbed = false;
+            BeaconRuntime.virtualInput().setVirtualMouseGrabbed(false);
         }
     }
 
@@ -123,6 +131,7 @@ public class MixinMouse {
             this.ypos = window != null ? window.getScreenHeight() / 2.0 : 0.0;
             this.ignoreFirstMove = false;
             BeaconRuntime.virtualInput().setVirtualMouseGrabbed(true);
+            BeaconRuntime.virtualInput().markHostMouseGrabReleasedForAi();
             BeaconCompat.get().setScreen(this.minecraft, null);
         }
         ci.cancel();

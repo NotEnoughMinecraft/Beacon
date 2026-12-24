@@ -40,7 +40,7 @@ public class MixinKeyboard {
         }
         if (BeaconKeyMappings.matchesAbortKey(event)) {
             if (action == InputConstants.PRESS) {
-                safety.toggleAbort("hotkey");
+                safety.triggerAbort("hotkey");
             }
             ci.cancel();
             return;

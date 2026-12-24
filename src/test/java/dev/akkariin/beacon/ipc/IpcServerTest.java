@@ -207,7 +207,8 @@ class IpcServerTest {
         releaseLatch.countDown();
         HttpResponse<String> slowResp = slowFuture.get(3, TimeUnit.SECONDS);
         assertTrue(JsonParser.parseString(slowResp.body()).getAsJsonObject().get("ok").getAsBoolean());
-        assertFalse(safetyController.isInputBlocked());
+        // Sticky control lease keeps inputBlocked == true after any MUTATING call until explicit end/release or timeout
+        assertTrue(safetyController.isInputBlocked());
 
         // Exercise beacon/safety/session begin -> end over HTTP
         HttpResponse<String> beginResp = client.send(
@@ -273,8 +274,12 @@ class IpcServerTest {
         assertFalse(body.get("ok").getAsBoolean());
         assertEquals(RpcErrorCode.CLIENT_THREAD_TIMEOUT.name(),
                 body.getAsJsonObject("error").get("code").getAsString());
+        // Sticky control lease stays active after the call, but the in-flight ControlGuard must NOT leak:
+        // explicit release immediately returns to IDLE.
+        assertTrue(safetyController.isInputBlocked());
+        safetyController.endSession(null);
         assertFalse(safetyController.isInputBlocked(),
-                "ControlGuard must be released immediately after async MUTATING timeout");
+                "ControlGuard must not leak after async MUTATING timeout; explicit release must return to IDLE");
         assertEquals(SafetyController.State.IDLE, safetyController.getState());
     }
 }

@@ -103,26 +103,19 @@ public final class BeaconClient implements ClientModInitializer {
 
         this.config = BeaconConfig.load(configDir);
         this.clientExecutor = new ClientThreadExecutor(minecraft::execute, minecraft::isSameThread);
-        this.safetyController = new SafetyController(config, () -> {
-            boolean aborted = this.safetyController != null && this.safetyController.isAborted();
-            if (aborted) {
-                BeaconRuntime.virtualInput().clearAll();
-            } else {
-                BeaconRuntime.markAiActivityAndReleaseHostGrab(minecraft);
-            }
-            Runnable task = () -> {
-                if (aborted) {
-                    KeyMapping.releaseAll();
-                } else {
-                    releaseNonVirtualKeyMappings(minecraft);
-                }
-            };
-            if (minecraft.isSameThread()) {
-                task.run();
-            } else {
-                minecraft.execute(task);
-            }
-        });
+        this.safetyController = new SafetyController(
+                config,
+                () -> {
+                    BeaconRuntime.markAiActivityAndReleaseHostGrab(minecraft);
+                    Runnable task = () -> releaseNonVirtualKeyMappings(minecraft);
+                    if (minecraft.isSameThread()) {
+                        task.run();
+                    } else {
+                        minecraft.execute(task);
+                    }
+                },
+                aborted -> BeaconRuntime.onAiControlEnded(minecraft, aborted)
+        );
 
         BeaconKeyMappings.register();
         BeaconKeyMappings.syncAbortKeyLabel(this.safetyController);

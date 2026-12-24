@@ -9,7 +9,8 @@
     "MixinKeyboard",
     "MixinMouse",
     "MixinWindow",
-    "MixinInputConstants"
+    "MixinInputConstants",
+    "PostPassAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

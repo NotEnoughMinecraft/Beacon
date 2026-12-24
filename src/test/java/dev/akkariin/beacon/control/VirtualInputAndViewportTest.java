@@ -85,12 +85,22 @@ class VirtualInputAndViewportTest {
             assertEquals(3, glfwMask);
 
             // Abort immediately disables host grab suppression and background auto-mode
+            vi.markHostMouseGrabReleasedForAi();
+            assertTrue(vi.isHostMouseGrabReleasedForAi());
+            assertTrue(vi.consumeHostMouseGrabReleasedForAi());
+            vi.recordMouseClick(320.0, 180.0, 0);
+            assertTrue(vi.getLastMouseClickAtMs() > 0L);
+            assertEquals(320.0, vi.getVirtualCursorX(), 1e-6);
+            assertEquals(180.0, vi.getVirtualCursorY(), 1e-6);
+
             safety.triggerAbort("hotkey");
             assertFalse(vi.shouldSuppressHostMouseGrab(cfg, safety, 15_000L));
             assertFalse(vi.shouldRunInBackground(cfg, safety, 15_000L));
             vi.clearAll();
             assertFalse(vi.hasHeldInputs());
             assertFalse(vi.isVirtualMouseGrabbed());
+            assertFalse(vi.isHostMouseGrabReleasedForAi());
+            assertFalse(vi.shouldSuppressHostMouseGrab(cfg, safety, 15_000L));
 
             // Explicit overrides work as expected when not aborted
             safety.clearAbort();

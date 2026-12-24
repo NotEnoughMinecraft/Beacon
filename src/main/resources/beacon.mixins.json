@@ -12,6 +12,7 @@
     "render.ScreenAccessor",
     "render.EditBoxAccessor",
     "render.MouseHandlerAccessor",
+    "render.PostChainAccessor",
     "control.WindowAccessor",
     "control.MixinMinecraft",
     "control.MixinFramerateLimitTracker",

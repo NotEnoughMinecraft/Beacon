@@ -78,10 +78,15 @@ public final class VirtualInputState {
     private final Set<Integer> heldMouseButtons = new LinkedHashSet<>();
 
     private boolean virtualMouseGrabbed = false;
+    private boolean hostMouseGrabReleasedForAi = false;
     private double virtualCursorX = 0.0;
     private double virtualCursorY = 0.0;
     private boolean cursorInitialized = false;
     private long lastAiActivityAtMs = 0L;
+    private long lastMouseClickAtMs = 0L;
+    private double lastMouseClickX = 0.0;
+    private double lastMouseClickY = 0.0;
+    private int lastMouseClickButton = 0;
 
     private Boolean explicitNoHostMouseGrab = null;
     private Boolean explicitRunInBackground = null;
@@ -94,6 +99,12 @@ public final class VirtualInputState {
     public void recordAiActivity(long nowMs) {
         synchronized (lock) {
             this.lastAiActivityAtMs = nowMs;
+        }
+    }
+
+    public void clearAiLease() {
+        synchronized (lock) {
+            this.lastAiActivityAtMs = 0L;
         }
     }
 
@@ -134,8 +145,51 @@ public final class VirtualInputState {
 
     public void onMouseButtonDown(int logicalButton) {
         synchronized (lock) {
+            long now = System.currentTimeMillis();
             heldMouseButtons.add(logicalButton);
-            lastAiActivityAtMs = System.currentTimeMillis();
+            lastAiActivityAtMs = now;
+            lastMouseClickAtMs = now;
+            lastMouseClickX = virtualCursorX;
+            lastMouseClickY = virtualCursorY;
+            lastMouseClickButton = logicalButton;
+        }
+    }
+
+    public void recordMouseClick(double windowX, double windowY, int logicalButton) {
+        synchronized (lock) {
+            long now = System.currentTimeMillis();
+            this.virtualCursorX = windowX;
+            this.virtualCursorY = windowY;
+            this.cursorInitialized = true;
+            this.lastMouseClickAtMs = now;
+            this.lastMouseClickX = windowX;
+            this.lastMouseClickY = windowY;
+            this.lastMouseClickButton = logicalButton;
+            this.lastAiActivityAtMs = now;
+        }
+    }
+
+    public long getLastMouseClickAtMs() {
+        synchronized (lock) {
+            return lastMouseClickAtMs;
+        }
+    }
+
+    public double getLastMouseClickX() {
+        synchronized (lock) {
+            return lastMouseClickX;
+        }
+    }
+
+    public double getLastMouseClickY() {
+        synchronized (lock) {
+            return lastMouseClickY;
+        }
+    }
+
+    public int getLastMouseClickButton() {
+        synchronized (lock) {
+            return lastMouseClickButton;
         }
     }
 
@@ -177,6 +231,29 @@ public final class VirtualInputState {
     public void setVirtualMouseGrabbed(boolean grabbed) {
         synchronized (lock) {
             this.virtualMouseGrabbed = grabbed;
+            if (grabbed) {
+                this.hostMouseGrabReleasedForAi = true;
+            }
+        }
+    }
+
+    public void markHostMouseGrabReleasedForAi() {
+        synchronized (lock) {
+            this.hostMouseGrabReleasedForAi = true;
+        }
+    }
+
+    public boolean isHostMouseGrabReleasedForAi() {
+        synchronized (lock) {
+            return hostMouseGrabReleasedForAi;
+        }
+    }
+
+    public boolean consumeHostMouseGrabReleasedForAi() {
+        synchronized (lock) {
+            boolean was = this.hostMouseGrabReleasedForAi || this.virtualMouseGrabbed;
+            this.hostMouseGrabReleasedForAi = false;
+            return was;
         }
     }
 
@@ -258,6 +335,8 @@ public final class VirtualInputState {
             heldKeys.clear();
             heldMouseButtons.clear();
             virtualMouseGrabbed = false;
+            hostMouseGrabReleasedForAi = false;
+            lastAiActivityAtMs = 0L;
         }
     }
 

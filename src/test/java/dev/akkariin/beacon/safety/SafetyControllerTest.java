@@ -31,9 +31,19 @@ class SafetyControllerTest {
     }
 
     @Test
-    void idleToActiveControlAndBackOnGuardClose() {
-        AtomicInteger releaseCount = new AtomicInteger();
-        controller = new SafetyController(BeaconConfig.createDefault(), releaseCount::incrementAndGet);
+    void singleControlCallPersistsUntilExplicitReleaseOrTimeout() throws Exception {
+        AtomicInteger enterCount = new AtomicInteger();
+        AtomicInteger exitCount = new AtomicInteger();
+        BeaconConfig cfg = new BeaconConfig(
+                BeaconConfig.DEFAULT_HOST,
+                BeaconConfig.DEFAULT_PORT,
+                "",
+                true,
+                "F8",
+                1_000L, // MIN_SESSION_TTL_MS
+                BeaconConfig.DEFAULT_RPC_TIMEOUT_MS
+        );
+        controller = new SafetyController(cfg, enterCount::incrementAndGet, aborted -> exitCount.incrementAndGet());
 
         assertEquals(SafetyController.State.IDLE, controller.getState());
         assertFalse(controller.isInputBlocked());
@@ -42,25 +52,80 @@ class SafetyControllerTest {
         try (ControlGuard outer = controller.beginControl("beacon/input/mouse", "click")) {
             assertEquals(SafetyController.State.ACTIVE_CONTROL, controller.getState());
             assertTrue(controller.isInputBlocked());
-            assertEquals(1, releaseCount.get());
+            assertEquals(1, enterCount.get());
+            assertTrue(controller.getSnapshot().controlExpiresAtMs() > System.currentTimeMillis());
 
             try (ControlGuard inner = controller.beginControl("beacon/input/keyboard", "tap")) {
                 assertEquals(SafetyController.State.ACTIVE_CONTROL, controller.getState());
                 assertTrue(controller.isInputBlocked());
-                assertEquals(1, releaseCount.get(), "Nested guard must not re-fire enter callback");
+                assertEquals(1, enterCount.get(), "Nested guard must not re-fire enter callback");
             }
 
             assertTrue(controller.isInputBlocked());
-            outer.close(); // explicit close before try-with-resources end to verify idempotency
-            assertFalse(controller.isInputBlocked());
+            outer.close(); // idempotent close
         }
 
+        // Control MUST remain active after the tool call finishes until timeout or explicit release
+        assertEquals(SafetyController.State.ACTIVE_CONTROL, controller.getState());
+        assertTrue(controller.isInputBlocked());
+        assertEquals(0, exitCount.get());
+
+        // Explicit release ends active control immediately
+        SafetyStateSnapshot released = controller.endSession(null);
+        assertEquals(SafetyController.State.IDLE, released.state());
+        assertFalse(released.inputBlocked());
+        assertEquals(1, exitCount.get());
+
+        // Heartbeat without explicit sessionId extends sticky auto-control lease, and timeout releases it
+        try (ControlGuard ignored = controller.beginControl("beacon/player/control", "swing")) {
+            assertEquals(SafetyController.State.ACTIVE_CONTROL, controller.getState());
+        }
+        SafetyStateSnapshot extended = controller.heartbeatSession(null, 1_000L);
+        assertEquals(SafetyController.State.ACTIVE_CONTROL, extended.state());
+
+        long deadline = System.currentTimeMillis() + 3_000L;
+        while (controller.isInputBlocked() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25L);
+        }
+        assertFalse(controller.isInputBlocked(), "Sticky control lease should auto-expire after timeout");
+        assertEquals(SafetyController.State.IDLE, controller.getState());
+        assertEquals(2, exitCount.get());
+    }
+
+    @Test
+    void rpcExplicitReleaseEndsStickyControlWithoutRearming() {
+        controller = new SafetyController(BeaconConfig.createDefault());
+        clientExecutor = ClientThreadExecutor.directForTest();
+        RpcDispatcher dispatcher = new RpcDispatcher(controller);
+
+        dispatcher.registerSync("beacon/test/mutate", ControlMode.MUTATING, ctx -> {
+            JsonObject res = new JsonObject();
+            res.addProperty("mutated", true);
+            return res;
+        });
+
+        RpcResponse mutateResp = dispatcher.dispatch(
+                new RpcRequest("m1", "beacon/test/mutate", new JsonObject(), 5000),
+                clientExecutor
+        ).join();
+        assertTrue(mutateResp.ok());
+        assertEquals(SafetyController.State.ACTIVE_CONTROL, controller.getState());
+        assertTrue(controller.isInputBlocked());
+
+        JsonObject releaseParams = new JsonObject();
+        releaseParams.addProperty("action", "release");
+        RpcResponse releaseResp = dispatcher.dispatch(
+                new RpcRequest("r1", "beacon/safety/session", releaseParams, 5000),
+                clientExecutor
+        ).join();
+        assertTrue(releaseResp.ok());
+        assertFalse(releaseResp.result().getAsJsonObject().get("controlActive").getAsBoolean());
         assertEquals(SafetyController.State.IDLE, controller.getState());
         assertFalse(controller.isInputBlocked());
     }
 
     @Test
-    void exceptionSafeControlGuardRelease() {
+    void exceptionSafeControlGuardDecrementsActiveCount() {
         controller = new SafetyController(BeaconConfig.createDefault());
         assertThrows(IllegalStateException.class, () -> {
             try (ControlGuard ignored = controller.beginControl("beacon/player/control", "swing")) {
@@ -69,14 +134,26 @@ class SafetyControllerTest {
             }
         });
 
+        // Sticky control remains active until explicit release or timeout, and endSession releases cleanly
+        assertEquals(SafetyController.State.ACTIVE_CONTROL, controller.getState());
+        controller.endSession(null);
         assertEquals(SafetyController.State.IDLE, controller.getState());
         assertFalse(controller.isInputBlocked());
     }
 
     @Test
-    void abortBlocksMutatingAndAllowsReadOnly() {
-        AtomicInteger releaseCount = new AtomicInteger();
-        controller = new SafetyController(BeaconConfig.createDefault(), releaseCount::incrementAndGet);
+    void abortBlocksMutatingAllowsReadOnlyAndRequiresManualUnlockOnly() {
+        AtomicInteger enterCount = new AtomicInteger();
+        AtomicInteger abortExitCount = new AtomicInteger();
+        controller = new SafetyController(
+                BeaconConfig.createDefault(),
+                enterCount::incrementAndGet,
+                aborted -> {
+                    if (aborted) {
+                        abortExitCount.incrementAndGet();
+                    }
+                }
+        );
         clientExecutor = ClientThreadExecutor.directForTest();
         RpcDispatcher dispatcher = new RpcDispatcher(controller);
 
@@ -91,7 +168,7 @@ class SafetyControllerTest {
             return res;
         });
 
-        // Start a session, then abort via hotkey
+        // Start a session, then pause/abort via hotkey
         SafetyStateSnapshot sessionSnap = controller.beginSession("multi-step", 10_000L);
         assertNotNull(sessionSnap.activeSessionId());
         assertTrue(controller.isInputBlocked());
@@ -101,7 +178,13 @@ class SafetyControllerTest {
         assertTrue(controller.isAborted());
         assertFalse(controller.isInputBlocked());
         assertNull(controller.getSnapshot().activeSessionId());
-        assertTrue(releaseCount.get() >= 2);
+        assertEquals(1, enterCount.get());
+        assertEquals(1, abortExitCount.get());
+
+        // Pressing abort hotkey again MUST NOT unlock
+        assertFalse(controller.triggerAbort("hotkey"));
+        assertTrue(controller.isAborted());
+        assertEquals(SafetyController.State.ABORTED, controller.getState());
 
         assertThrows(AiControlAbortedException.class, () -> controller.beginControl("beacon/input/mouse", "click"));
 
@@ -113,20 +196,15 @@ class SafetyControllerTest {
         assertEquals(RpcErrorCode.AI_CONTROL_ABORTED.name(), mutatingResp.error().code());
         assertTrue(mutatingResp.error().details().get("aborted").getAsBoolean());
         assertEquals("hotkey", mutatingResp.error().details().get("abortedBy").getAsString());
+        assertTrue(mutatingResp.error().details().get("unlockHint").getAsString().contains("/beacon unlock"));
 
+        // Read-only tools remain available
         RpcResponse readResp = dispatcher.dispatch(
                 new RpcRequest("2", "beacon/test/read", new JsonObject(), 5000),
                 clientExecutor
         ).join();
         assertTrue(readResp.ok());
         assertTrue(readResp.result().getAsJsonObject().get("readable").getAsBoolean());
-    }
-
-    @Test
-    void toggleAbortAndNoMcpUnlockInvariant() {
-        controller = new SafetyController(BeaconConfig.createDefault());
-        clientExecutor = ClientThreadExecutor.directForTest();
-        RpcDispatcher dispatcher = new RpcDispatcher(controller);
 
         // No MCP method can clear abort
         assertFalse(dispatcher.getRegisteredMethods().stream().anyMatch(m -> m.contains("unlock")));
@@ -137,17 +215,11 @@ class SafetyControllerTest {
         assertFalse(unknownUnlock.ok());
         assertEquals(RpcErrorCode.METHOD_NOT_FOUND.name(), unknownUnlock.error().code());
 
-        assertTrue(controller.toggleAbort("hotkey"));
-        assertTrue(controller.isAborted());
-
-        assertFalse(controller.toggleAbort("hotkey"));
-        assertFalse(controller.isAborted());
-        assertEquals(SafetyController.State.IDLE, controller.getState());
-
-        assertTrue(controller.triggerAbort("command"));
+        // Only manual clearAbort (/beacon unlock) unlocks
         assertTrue(controller.clearAbort());
         assertFalse(controller.clearAbort());
         assertFalse(controller.isAborted());
+        assertEquals(SafetyController.State.IDLE, controller.getState());
     }
 
     @Test

@@ -4,7 +4,10 @@ import com.mojang.blaze3d.platform.Window;
 import dev.akkariin.beacon.client.BeaconClient;
 import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
+import dev.akkariin.beacon.mixin.render.MouseHandlerAccessor;
 import dev.akkariin.beacon.safety.SafetyController;
+import dev.akkariin.beacon.service.ui.InputService;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -113,6 +116,10 @@ public final class BeaconRuntime {
             if (window != null) {
                 BeaconCompat.get().releaseHostMouseGrab(window);
             }
+            if (client.mouseHandler instanceof MouseHandlerAccessor acc && acc.beacon$isMouseGrabbed()) {
+                virtualInput.setVirtualMouseGrabbed(true);
+                virtualInput.markHostMouseGrabReleasedForAi();
+            }
         };
         if (client.isSameThread()) {
             releaseTask.run();
@@ -125,6 +132,41 @@ public final class BeaconRuntime {
         virtualInput.recordAiActivity();
         if (shouldSuppressHostMouseGrab()) {
             ensureHostMouseReleased(client);
+        }
+    }
+
+    /**
+     * Cleanly hands input and OS mouse-grab state back to the human player when AI control ends
+     * (by explicit release, lease timeout, or player pause/abort).
+     */
+    public static void onAiControlEnded(Minecraft client, boolean aborted) {
+        boolean hadSuppressedGrab = virtualInput.consumeHostMouseGrabReleasedForAi();
+        virtualInput.clearAiLease();
+        if (client == null) {
+            virtualInput.clearAll();
+            return;
+        }
+        Runnable restoreTask = () -> {
+            InputService.releaseAllVirtualInputs(client);
+            virtualInput.clearAll();
+            if (aborted) {
+                KeyMapping.releaseAll();
+            }
+            if (hadSuppressedGrab && client.mouseHandler instanceof MouseHandlerAccessor acc && acc.beacon$isMouseGrabbed()) {
+                // Clear the unsynced virtual grab so Minecraft's mouseGrabbed matches OS cursor state.
+                acc.beacon$setMouseGrabbed(false);
+                if (client.isWindowActive()
+                        && client.level != null
+                        && BeaconCompat.get().getScreen(client) == null) {
+                    // Window is actively focused in-world: restore native OS relative mouse lock immediately.
+                    client.mouseHandler.grabMouse();
+                }
+            }
+        };
+        if (client.isSameThread()) {
+            restoreTask.run();
+        } else {
+            client.execute(restoreTask);
         }
     }
 }

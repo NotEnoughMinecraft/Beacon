@@ -654,6 +654,22 @@ public final class BeaconAutoValidator {
             JsonObject statusAfterEnd = callSuccess(http, baseUrl, token, seq, "beacon/safety/status", null);
             assertTrue(!statusAfterEnd.get("inputBlocked").getAsBoolean(), "expected inputBlocked=false after end");
 
+            // Single MUTATING call enters sticky ACTIVE_CONTROL until explicit release
+            JsonObject swingSticky = new JsonObject();
+            swingSticky.addProperty("action", "swing_hand");
+            callSuccess(http, baseUrl, token, seq, "beacon/player/control", swingSticky);
+            JsonObject statusSticky = callSuccess(http, baseUrl, token, seq, "beacon/safety/status", null);
+            assertTrue(statusSticky.get("inputBlocked").getAsBoolean(),
+                    "expected single MUTATING call to keep sticky control active");
+
+            JsonObject releaseParams = new JsonObject();
+            releaseParams.addProperty("action", "release");
+            JsonObject releaseRes = callSuccess(http, baseUrl, token, seq, "beacon/safety/session", releaseParams);
+            assertTrue(!releaseRes.get("controlActive").getAsBoolean(), "expected controlActive=false after release");
+            JsonObject statusAfterRelease = callSuccess(http, baseUrl, token, seq, "beacon/safety/status", null);
+            assertTrue(!statusAfterRelease.get("inputBlocked").getAsBoolean(),
+                    "expected inputBlocked=false after explicit release");
+
             // Trigger player abort -> MUTATING fails with AI_CONTROL_ABORTED, READ_ONLY succeeds
             safety.triggerAbort("validator");
             try {
@@ -719,7 +735,7 @@ public final class BeaconAutoValidator {
                             "expected non-synthetic mouse press cancelled while inputBlocked=true");
                 });
 
-                // Non-synthetic F8 in-world must abort active session and set ABORTED
+                // Non-synthetic F8 in-world must pause/abort active session and set ABORTED
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
                     BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, f8Event);
@@ -727,14 +743,18 @@ public final class BeaconAutoValidator {
                 assertTrue(safety.isAborted(), "expected non-synthetic F8 in-world to trigger ABORTED");
                 assertTrue(!safety.isInputBlocked(), "expected inputBlocked=false once aborted");
 
-                // Non-synthetic F8 again in-world must clear ABORTED
+                // Pressing F8 again MUST NOT unlock — only manual /beacon unlock (clearAbort) may unlock
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
                     BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, f8Event);
                 });
-                assertTrue(!safety.isAborted(), "expected second non-synthetic F8 in-world to clear ABORTED");
+                assertTrue(safety.isAborted(), "expected second non-synthetic F8 in-world NOT to clear ABORTED");
 
-                // Open PauseScreen and verify non-synthetic F8 triggers ABORTED & unlocks even on open Screen
+                // Manual unlock clears ABORTED
+                assertTrue(safety.clearAbort(), "expected manual clearAbort to unlock");
+                assertTrue(!safety.isAborted(), "expected ABORTED cleared after manual unlock");
+
+                // Open PauseScreen and verify non-synthetic F8 triggers ABORTED even on PauseScreen, and stays locked on second F8
                 runOnClientAndWait(client, () -> BeaconCompat.get().setScreen(client, new PauseScreen(true)));
                 runOnClientAndWait(client, () -> {
                     long windowHandle = client.getWindow().handle();
@@ -748,7 +768,8 @@ public final class BeaconAutoValidator {
                     long windowHandle = client.getWindow().handle();
                     BeaconCompat.get().dispatchKeyPress(client.keyboardHandler, windowHandle, InputConstants.PRESS, f8Event);
                 });
-                assertTrue(!safety.isAborted(), "expected second non-synthetic F8 on PauseScreen to clear ABORTED");
+                assertTrue(safety.isAborted(), "expected second non-synthetic F8 on PauseScreen NOT to clear ABORTED");
+                assertTrue(safety.clearAbort(), "expected manual clearAbort to unlock on PauseScreen");
             } finally {
                 safety.clearAbort();
                 if (safety.getSnapshot().activeSessionId() != null) {

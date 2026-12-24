@@ -3,7 +3,7 @@ package dev.akkariin.beacon.safety;
 import com.google.gson.JsonObject;
 
 /**
- * Thrown when a MUTATING MCP/RPC call is attempted while AI control has been aborted by the player.
+ * Thrown when a MUTATING MCP/RPC call is attempted while AI control has been paused/aborted by the player.
  */
 public class AiControlAbortedException extends RuntimeException {
 
@@ -12,16 +12,15 @@ public class AiControlAbortedException extends RuntimeException {
     private final String abortKey;
 
     public AiControlAbortedException(String abortedBy, long abortedAtMs, String abortKey) {
-        super(buildMessage(abortedBy, abortKey));
+        super(buildMessage(abortedBy));
         this.abortedBy = abortedBy;
         this.abortedAtMs = abortedAtMs;
         this.abortKey = abortKey != null && !abortKey.isBlank() ? abortKey : "F8";
     }
 
-    private static String buildMessage(String abortedBy, String abortKey) {
-        String key = (abortKey != null && !abortKey.isBlank()) ? abortKey : "F8";
+    private static String buildMessage(String abortedBy) {
         String trigger = (abortedBy != null && !abortedBy.isBlank()) ? abortedBy : "player";
-        return "AI control is aborted by player (trigger=" + trigger + "). Unlock via " + key + " or /beacon unlock.";
+        return "AI control is paused by player (trigger=" + trigger + "). Player must manually run /beacon unlock to re-enable.";
     }
 
     public String getAbortedBy() {
@@ -37,7 +36,7 @@ public class AiControlAbortedException extends RuntimeException {
     }
 
     public String getUnlockHint() {
-        return "Press [" + abortKey + "] or run /beacon unlock";
+        return "Run /beacon unlock";
     }
 
     public JsonObject toDetailsJson() {

@@ -171,31 +171,35 @@ class InputAndOverlayTest {
 
     @Test
     void buildsSafetyOverlayModelAcrossAllStates() {
+        long now = 100_000L;
         SafetyStateSnapshot idle = new SafetyStateSnapshot(
-                SafetyController.State.IDLE, false, null, 0L, false, null, null, 0L, "F8"
+                SafetyController.State.IDLE, false, null, 0L, false, null, null, 0L, 0L, 0L, "F8"
         );
-        SafetyOverlayRenderer.OverlayModel idleModel = SafetyOverlayRenderer.buildOverlayModel(idle);
+        SafetyOverlayRenderer.OverlayModel idleModel = SafetyOverlayRenderer.buildOverlayModel(idle, now);
         assertEquals(SafetyOverlayRenderer.OverlayMode.NONE, idleModel.mode());
 
         SafetyStateSnapshot active = new SafetyStateSnapshot(
                 SafetyController.State.ACTIVE_CONTROL, false, null, 0L, true,
-                "beacon/input/mouse (action=click)", null, 0L, "F8"
+                "beacon/input/mouse (action=click)", null, 0L, now + 12_500L, now, "F8"
         );
-        SafetyOverlayRenderer.OverlayModel activeModel = SafetyOverlayRenderer.buildOverlayModel(active);
+        SafetyOverlayRenderer.OverlayModel activeModel = SafetyOverlayRenderer.buildOverlayModel(active, now);
         assertEquals(SafetyOverlayRenderer.OverlayMode.ACTIVE_CONTROL, activeModel.mode());
-        assertTrue(activeModel.title().contains("INPUT LOCKED"));
+        assertFalse(activeModel.title().isBlank());
+        assertFalse(activeModel.subtitle().isBlank());
         assertNotNull(activeModel.detail());
         assertTrue(activeModel.detail().contains("beacon/input/mouse"));
         assertTrue(activeModel.hint().contains("F8"));
+        assertNotNull(activeModel.remainingBadge());
+        assertTrue(activeModel.remainingBadge().contains("13"));
 
         SafetyStateSnapshot aborted = new SafetyStateSnapshot(
-                SafetyController.State.ABORTED, true, "hotkey", 12345L, false, null, null, 0L, "F9"
+                SafetyController.State.ABORTED, true, "hotkey", 12345L, false, null, null, 0L, 0L, 0L, "F9"
         );
-        SafetyOverlayRenderer.OverlayModel abortedModel = SafetyOverlayRenderer.buildOverlayModel(aborted);
+        SafetyOverlayRenderer.OverlayModel abortedModel = SafetyOverlayRenderer.buildOverlayModel(aborted, now);
         assertEquals(SafetyOverlayRenderer.OverlayMode.ABORTED, abortedModel.mode());
-        assertTrue(abortedModel.title().contains("ABORTED"));
-        assertTrue(abortedModel.title().contains("hotkey"));
-        assertTrue(abortedModel.title().contains("F9"));
+        assertTrue(abortedModel.title().contains("/beacon unlock"));
+        assertFalse(abortedModel.title().contains("F9"), "Paused pill must instruct /beacon unlock rather than hotkey toggle");
+        assertTrue(abortedModel.hint().contains("/beacon unlock"));
     }
 
     @Test

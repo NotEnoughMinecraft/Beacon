@@ -106,13 +106,11 @@ public final class BeaconCommands {
         boolean transitioned = safety.triggerAbort("command");
         KeyMapping.releaseAll();
 
-        String abortKey = safety.getSnapshot().abortKey();
         if (transitioned) {
-            sendFeedback(source, Component.translatable("beacon.command.aborted", abortKey)
+            sendFeedback(source, Component.translatable("beacon.command.aborted")
                     .withStyle(ChatFormatting.YELLOW));
         } else {
-            sendFeedback(source, Component.literal("[Beacon] AI control is already aborted. Press ["
-                    + abortKey + "] or run /beacon unlock to unlock.")
+            sendFeedback(source, Component.translatable("beacon.command.already_aborted")
                     .withStyle(ChatFormatting.YELLOW));
         }
         return 1;
@@ -125,7 +123,7 @@ public final class BeaconCommands {
             sendFeedback(source, Component.translatable("beacon.command.unlocked")
                     .withStyle(ChatFormatting.GREEN));
         } else {
-            sendFeedback(source, Component.literal("[Beacon] AI control is already unlocked (IDLE).")
+            sendFeedback(source, Component.translatable("beacon.command.already_unlocked")
                     .withStyle(ChatFormatting.GREEN));
         }
         return 1;
