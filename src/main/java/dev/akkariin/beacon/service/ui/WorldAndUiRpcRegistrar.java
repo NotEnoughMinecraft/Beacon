@@ -4,6 +4,8 @@ import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.ControlMode;
 import dev.akkariin.beacon.ipc.RpcDispatcher;
 import dev.akkariin.beacon.safety.SafetyController;
+import dev.akkariin.beacon.service.expr.ObserveService;
+import dev.akkariin.beacon.service.expr.WaitUntilService;
 import dev.akkariin.beacon.service.world.InventoryService;
 import dev.akkariin.beacon.service.world.PerformanceService;
 import dev.akkariin.beacon.service.world.PlayerControlService;
@@ -31,10 +33,25 @@ public final class WorldAndUiRpcRegistrar {
             ClientThreadExecutor clientExecutor,
             SafetyController safetyController
     ) {
+        ObserveService observeService = new ObserveService(safetyController, clientExecutor);
+        WaitUntilService waitUntilService = new WaitUntilService(observeService, client, safetyController);
+        register(dispatcher, client, clientExecutor, safetyController, observeService, waitUntilService);
+    }
+
+    public static void register(
+            RpcDispatcher dispatcher,
+            Minecraft client,
+            ClientThreadExecutor clientExecutor,
+            SafetyController safetyController,
+            ObserveService observeService,
+            WaitUntilService waitUntilService
+    ) {
         Objects.requireNonNull(dispatcher, "dispatcher");
         Objects.requireNonNull(client, "client");
         Objects.requireNonNull(clientExecutor, "clientExecutor");
         Objects.requireNonNull(safetyController, "safetyController");
+        Objects.requireNonNull(observeService, "observeService");
+        Objects.requireNonNull(waitUntilService, "waitUntilService");
 
         PlayerStateService playerStateService = new PlayerStateService();
         WorldStateService worldStateService = new WorldStateService();
@@ -153,5 +170,12 @@ public final class WorldAndUiRpcRegistrar {
         dispatcher.register("beacon/runtime/set", ControlMode.MUTATING, ctx ->
                 clientExecutor.supplyAsync(() -> viewportService.setRuntime(client, ctx), ctx.timeoutMs())
         );
+
+        // PTC primitives: consistent single-tick observation & tick-driven read-only condition wait
+        dispatcher.register("beacon/observe", ControlMode.READ_ONLY, ctx ->
+                clientExecutor.supplyAsync(() -> observeService.observe(client, ctx), ctx.timeoutMs())
+        );
+
+        dispatcher.register("beacon/wait_until", ControlMode.READ_ONLY, waitUntilService::waitUntil);
     }
 }

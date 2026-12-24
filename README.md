@@ -2,6 +2,10 @@
 
 Beacon is an all-in-one Model Context Protocol (MCP) bridge and Minecraft `26.1`–`26.4` Fabric mod (`beacon`) designed for AI-assisted project exploration, debugging, UI/input automation, and automated game testing.
 
+## Documentation
+- [Architecture Overview](docs/architecture.md)
+- [PTC & Expressions Guide](docs/ptc-and-expressions.md)
+
 ## Architecture
 
 - **Multi-Version Fabric Mod (`src/main/`, `src/compat/`, `versions/26.1`–`versions/26.4`)**:
@@ -147,6 +151,12 @@ Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly r
 ### R5 — Player Anti-Interference & Custom Abort Hotkey
 - `beacon_safety_status` (`READ_ONLY`): Current state (`IDLE` / `ACTIVE_CONTROL` / `ABORTED`), active session, abort key
 - `beacon_control_session` (`MUTATING`): `begin`, `heartbeat`, `end` continuous anti-interference overlay/lock sessions (no MCP unlock endpoint exists by design)
+
+### Expressions, Consistent Observation & PTC Orchestration
+- `beacon_observe` (`READ_ONLY`): Single-tick consistent snapshot combining requested sections (`player`, `world`, `blocks`, `inventory`, `screen`, `chat`, `packets`, `performance`, `safety`)
+- `beacon_wait_until` (`READ_ONLY`): Client-tick-driven predicate waiter using a zero-reflection, step-bounded expression evaluator (`dist`, `distXZ`, `contains`, `countItem`, `hasItem`, `hasEffect`, `hasBlock`, `hasEntity`, `hasChat`, `hasPacket`, `changed`, `delta`), waking immediately on `MATCHED`, `ABORTED`, or `TIMEOUT`
+- `beacon_eval` (`READ_ONLY`): Evaluate read-only JavaScript expressions inside an isolated zero-env Node `--permission` + `node:vm` sandbox (no `fs`/`child_process`/`worker`/`eval`, optional `sources` pre-fetch via `beacon/observe`, remains available after `F8` abort)
+- `beacon_run` (`MUTATING`): Programmatic Tool Calling (PTC) runner executing async JavaScript loops in an isolated Node `--permission` sandbox with `beacon.*` helpers, persistent `state`, `sleep`/`waitFor`/`dist`/`anglesTo`/`diff`, screenshot attachment (`attach: true`), automatic R5 session lease + heartbeat, immediate `F8` abort termination, and `releaseAllInputs` cleanup
 
 ### MCP Resources
 - `beacon://status`

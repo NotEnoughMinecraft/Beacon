@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { IpcRpcError } from "./ipc-client.mjs";
+import { createPtcRuntime } from "./ptc-runtime.mjs";
 
 const CONTROL_MODES = {
   READ_ONLY: "READ_ONLY",
@@ -25,8 +26,15 @@ export function createToolRegistry(options = {}) {
     options.bytecodeDir || process.env.BEACON_MCP_BYTECODE_DIR || workspaceDir
   );
 
+  const ptcRuntime = createPtcRuntime();
   const toolDefs = buildToolDefinitions();
   const toolMap = new Map(toolDefs.map((t) => [t.name, t]));
+
+  const registry = {
+    listTools,
+    callTool,
+    getToolNames: () => toolDefs.map((t) => t.name)
+  };
 
   function listTools() {
     return toolDefs.map(({ name, description, inputSchema, annotations }) => ({
@@ -52,7 +60,9 @@ export function createToolRegistry(options = {}) {
         defaultLogDir,
         logBaseDir,
         defaultBytecodeDir,
-        bytecodeBaseDir
+        bytecodeBaseDir,
+        toolRegistry: registry,
+        ptcRuntime
       });
     }
 
@@ -72,11 +82,7 @@ export function createToolRegistry(options = {}) {
     return textJsonResult(result);
   }
 
-  return {
-    listTools,
-    callTool,
-    getToolNames: () => toolDefs.map((t) => t.name)
-  };
+  return registry;
 }
 
 function buildToolDefinitions() {
@@ -1036,6 +1042,187 @@ function buildToolDefinitions() {
           ttlMs: { type: "integer", minimum: 1000, maximum: 30000, default: 15000 },
           sessionId: { type: "string" }
         }
+      }
+    },
+
+    // =========================================================================
+    // PTC & Expressions — Single-tick Observe, Tick Wait, Isolated Eval & Run
+    // =========================================================================
+    {
+      name: "beacon_observe",
+      description: "Capture a single-tick consistent snapshot combining requested read-only sections (player, world, blocks, inventory, screen, chat, packets, performance, safety). Gracefully returns null for in-world sections when on menu screens.",
+      rpcMethod: "beacon/observe",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          include: {
+            type: "array",
+            items: {
+              type: "string",
+              enum: ["player", "world", "blocks", "inventory", "screen", "chat", "packets", "performance", "safety"]
+            },
+            description: "Sections to include (defaults to ['player', 'world', 'screen', 'safety'])."
+          },
+          entityRadius: { type: "number", minimum: 1, maximum: 128, default: 32 },
+          entityLimit: { type: "integer", minimum: 1, maximum: 500, default: 50 },
+          entityType: { type: "string" },
+          blockRadius: { type: "integer", minimum: 0, maximum: 8, default: 3 },
+          blockCenter: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y", "z"],
+            properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } }
+          },
+          blockFrom: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y", "z"],
+            properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } }
+          },
+          blockTo: {
+            type: "object",
+            additionalProperties: false,
+            required: ["x", "y", "z"],
+            properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } }
+          },
+          excludeAir: { type: "boolean", default: false },
+          blockFilter: { type: "string" },
+          blockLimit: { type: "integer", minimum: 1, maximum: 512, default: 256 },
+          chatSinceSeq: { type: "integer", minimum: 0, default: 0 },
+          chatLimit: { type: "integer", minimum: 1, maximum: 500, default: 20 },
+          packetSinceSeq: { type: "integer", minimum: 0, default: 0 },
+          packetLimit: { type: "integer", minimum: 1, maximum: 1000, default: 50 },
+          packetDirection: { type: "string", enum: ["ALL", "INBOUND", "OUTBOUND"], default: "ALL" },
+          packetFilter: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "beacon_wait_until",
+      description: "Wait on Minecraft's client tick thread until a safe read-only expression evaluates truthy, player abort triggers (if stopOnAbort=true), or timeoutMs expires. Supports null-safe paths (player.health < 15, screen.active, world.hitResult.blockId) and helpers (dist, distXZ, contains, countItem, hasItem, hasEffect, hasBlock, hasEntity, hasChat, hasPacket, changed, delta).",
+      rpcMethod: "beacon/wait_until",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiredFields: ["expr"],
+      resolveCallOptions(args) {
+        const waitMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : 10000;
+        return { rpcTimeoutMs: Math.max(10000, Math.min(60000, waitMs) + 5000) };
+      },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expr"],
+        properties: {
+          expr: { type: "string", description: "Read-only predicate expression evaluated on each polled client tick." },
+          timeoutMs: { type: "integer", minimum: 1, maximum: 60000, default: 10000 },
+          pollEveryTicks: { type: "integer", minimum: 1, maximum: 200, default: 1 },
+          stopOnAbort: { type: "boolean", default: true },
+          includeSnapshot: { type: "boolean", default: true },
+          entityRadius: { type: "number", minimum: 1, maximum: 128, default: 32 },
+          entityLimit: { type: "integer", minimum: 1, maximum: 500, default: 50 },
+          blockRadius: { type: "integer", minimum: 0, maximum: 8, default: 3 },
+          blockFilter: { type: "string" },
+          excludeAir: { type: "boolean", default: true },
+          packetDirection: { type: "string", enum: ["ALL", "INBOUND", "OUTBOUND"], default: "ALL" },
+          packetFilter: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "beacon_eval",
+      description: "Evaluate a read-only JavaScript expression inside an isolated zero-env Node --permission sandbox (no fs/child_process/worker/eval). Optional 'sources' pre-fetches a single-tick beacon_observe snapshot into top-level vars (player, world, blocks, inventory, screen, chat, packets, performance, safety, data). Still available after F8 abort.",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiredFields: ["expr"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expr"],
+        properties: {
+          expr: { type: "string", description: "JavaScript expression to evaluate (await supported; result is implicitly returned)." },
+          sources: {
+            type: "array",
+            items: {
+              type: "string",
+              enum: ["player", "world", "blocks", "inventory", "screen", "chat", "packets", "performance", "safety"]
+            },
+            description: "Optional beacon_observe sections to pre-fetch before evaluation."
+          },
+          observeParams: {
+            type: "object",
+            additionalProperties: true,
+            description: "Optional extra parameters forwarded to beacon/observe when sources is set."
+          },
+          timeoutMs: { type: "integer", minimum: 100, maximum: 15000, default: 5000 },
+          maxToolCalls: { type: "integer", minimum: 1, maximum: 64, default: 16 },
+          maxOutputChars: { type: "integer", minimum: 500, maximum: 64000, default: 16000 }
+        }
+      },
+      async execute(args, ipcClient, ctx) {
+        return await ctx.ptcRuntime.execute({
+          mode: "eval",
+          code: args.expr,
+          sources: args.sources,
+          observeParams: args.observeParams,
+          timeoutMs: args.timeoutMs,
+          maxToolCalls: args.maxToolCalls,
+          maxOutputChars: args.maxOutputChars,
+          persistState: false,
+          toolRegistry: ctx.toolRegistry,
+          ipcClient
+        });
+      }
+    },
+    {
+      name: "beacon_run",
+      description: "Run an async JavaScript Programmatic Tool Calling (PTC) script inside an isolated zero-env Node --permission sandbox with beacon.* helpers, persistent 'state' across calls, sleep/waitFor/dist/anglesTo/diff utilities, console log capture, automatic R5 session lease + heartbeat on first mutating call, immediate F8 abort termination, and automatic releaseAllInputs cleanup. Intermediate tool outputs stay out of LLM context.",
+      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
+      requiredFields: ["code"],
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["code"],
+        properties: {
+          code: { type: "string", description: "Async JavaScript body (supports await, loops, console.log, state, beacon.*, and return)." },
+          sources: {
+            type: "array",
+            items: {
+              type: "string",
+              enum: ["player", "world", "blocks", "inventory", "screen", "chat", "packets", "performance", "safety"]
+            },
+            description: "Optional beacon_observe sections to pre-fetch before running."
+          },
+          observeParams: {
+            type: "object",
+            additionalProperties: true
+          },
+          timeoutMs: { type: "integer", minimum: 100, maximum: 60000, default: 10000 },
+          maxToolCalls: { type: "integer", minimum: 1, maximum: 256, default: 64 },
+          maxOutputChars: { type: "integer", minimum: 500, maximum: 64000, default: 16000 },
+          maxLogEntries: { type: "integer", minimum: 0, maximum: 200, default: 50 },
+          resetState: { type: "boolean", default: false },
+          persistState: { type: "boolean", default: true },
+          autoReleaseInputs: { type: "boolean", default: true, description: "Release all AI-held inputs on completion/error/timeout (skipped if already F8-aborted)." },
+          manageSession: { type: "boolean", default: true, description: "Automatically begin and heartbeat a safety control session upon the first mutating call." }
+        }
+      },
+      async execute(args, ipcClient, ctx) {
+        return await ctx.ptcRuntime.execute({
+          mode: "run",
+          code: args.code,
+          sources: args.sources,
+          observeParams: args.observeParams,
+          timeoutMs: args.timeoutMs,
+          maxToolCalls: args.maxToolCalls,
+          maxOutputChars: args.maxOutputChars,
+          maxLogEntries: args.maxLogEntries,
+          resetState: args.resetState === true,
+          persistState: args.persistState !== false,
+          autoReleaseInputs: args.autoReleaseInputs !== false,
+          manageSession: args.manageSession !== false,
+          toolRegistry: ctx.toolRegistry,
+          ipcClient
+        });
       }
     }
   ];

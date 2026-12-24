@@ -57,7 +57,11 @@ const EXPECTED_TOOLS = [
   "beacon_via_versions",
   "beacon_via_set_version",
   "beacon_safety_status",
-  "beacon_control_session"
+  "beacon_control_session",
+  "beacon_observe",
+  "beacon_wait_until",
+  "beacon_eval",
+  "beacon_run"
 ];
 
 class MockIpcServer {
@@ -935,6 +939,255 @@ describe("Beacon MCP Bridge E2E", () => {
         arguments: { action: "press", key: 26, keyEncoding: "sdl_scancode" }
       });
       assert.equal(validUnion.result.isError, false);
+    } finally {
+      await client.close();
+      await mockServer.close();
+    }
+  });
+
+  it("supports beacon_observe, beacon_wait_until, isolated beacon_eval, and beacon_run PTC workflows", async () => {
+    let abortNextMutating = false;
+    const rpcLog = [];
+
+    const mockServer = new MockIpcServer({
+      token: "secret-ptc-token",
+      handler: (method, params) => {
+        rpcLog.push({ method, params });
+
+        if (method === "beacon/observe") {
+          return {
+            ok: true,
+            result: {
+              inWorld: true,
+              gameTime: 250,
+              latestChatSeq: 3,
+              latestPacketSeq: 9,
+              player: { health: 14, pos: { x: 3, y: 64, z: 4 }, yaw: 0, pitch: 0 },
+              inventory: { slots: [{ slotId: 0, empty: false, itemId: "minecraft:oak_log", count: 6 }] },
+              screen: { active: false },
+              safety: { state: "IDLE", aborted: false }
+            }
+          };
+        }
+        if (method === "beacon/wait_until") {
+          return {
+            ok: true,
+            result: {
+              matched: true,
+              reason: "MATCHED",
+              expr: params.expr,
+              ticks: 2,
+              elapsedMs: 100,
+              lastValue: true
+            }
+          };
+        }
+        if (method === "beacon/screenshot") {
+          return {
+            ok: true,
+            result: {
+              mimeType: "image/png",
+              width: 1,
+              height: 1,
+              guiScaledWidth: 1,
+              guiScaledHeight: 1,
+              guiScale: 1,
+              screenClass: null,
+              imageBase64: SAMPLE_PNG_BUFFER.toString("base64")
+            }
+          };
+        }
+        if (method === "beacon/safety/session") {
+          if (abortNextMutating) {
+            return {
+              ok: false,
+              error: { code: "AI_CONTROL_ABORTED", message: "Aborted by player F8" }
+            };
+          }
+          return {
+            ok: true,
+            result: {
+              state: params.action === "end" ? "IDLE" : "ACTIVE_CONTROL",
+              aborted: false,
+              activeSessionId: params.action === "end" ? null : "sess-ptc-1"
+            }
+          };
+        }
+        if (method === "beacon/player/control") {
+          if (abortNextMutating) {
+            return {
+              ok: false,
+              error: { code: "AI_CONTROL_ABORTED", message: "Aborted by player F8" }
+            };
+          }
+          return { ok: true, result: { action: params.action, applied: true } };
+        }
+        if (method === "beacon/runtime/set") {
+          return { ok: true, result: { released: true } };
+        }
+        return undefined;
+      }
+    });
+    const url = await mockServer.start();
+    const client = new McpStdioClient({
+      env: {
+        BEACON_IPC_URL: url,
+        BEACON_IPC_TOKEN: "secret-ptc-token"
+      }
+    });
+
+    try {
+      // 1. beacon_observe & beacon_wait_until pass-through
+      const obsRes = await client.request("tools/call", {
+        name: "beacon_observe",
+        arguments: { include: ["player", "inventory"] }
+      });
+      assert.equal(obsRes.result.isError, false);
+      assert.equal(JSON.parse(obsRes.result.content[0].text).player.health, 14);
+
+      const waitRes = await client.request("tools/call", {
+        name: "beacon_wait_until",
+        arguments: { expr: "player.health < 15", timeoutMs: 2000 }
+      });
+      assert.equal(waitRes.result.isError, false);
+      assert.equal(JSON.parse(waitRes.result.content[0].text).matched, true);
+
+      // 2. beacon_eval pre-fetches sources and runs pure JS math/helpers
+      const evalRes = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: {
+          sources: ["player", "inventory"],
+          expr: "{ d: dist(player.pos, [0, 64, 0]), logs: inventory.slots[0].count, aim: anglesTo(player.pos, [3, 64, 14]) }"
+        }
+      });
+      assert.equal(evalRes.result.isError, false);
+      const evalPayload = JSON.parse(evalRes.result.content[0].text);
+      assert.equal(evalPayload.ok, true);
+      assert.equal(evalPayload.result.d, 5);
+      assert.equal(evalPayload.result.logs, 6);
+      assert.equal(evalPayload.result.aim.yaw, 0);
+      assert.equal(evalPayload.stats.toolCalls, 1);
+
+      // 3. beacon_eval rejects mutating tools, action-gated setters, recursive calls, and dynamic imports/env
+      const evalMut = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "await beacon.call('beacon_player_control', { action: 'swing_hand' })" }
+      });
+      assert.equal(evalMut.result.isError, true);
+      assert.equal(JSON.parse(evalMut.result.content[0].text).error.code, "READ_ONLY_VIOLATION");
+
+      const evalOptSet = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "await beacon.call('beacon_options_control', { action: 'set', options: { fov: 90 } })" }
+      });
+      assert.equal(evalOptSet.result.isError, true);
+      assert.equal(JSON.parse(evalOptSet.result.content[0].text).error.code, "READ_ONLY_VIOLATION");
+
+      const evalRecurse = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "await beacon.call('beacon_run', { code: 'return 1' })" }
+      });
+      assert.equal(evalRecurse.result.isError, true);
+      assert.equal(JSON.parse(evalRecurse.result.content[0].text).error.code, "INVALID_PARAMS");
+
+      const evalEscape = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "({ hasProcess: typeof process, hasFetch: typeof fetch, hasRequire: typeof require })" }
+      });
+      assert.equal(evalEscape.result.isError, false);
+      assert.deepEqual(JSON.parse(evalEscape.result.content[0].text).result, {
+        hasProcess: "undefined",
+        hasFetch: "undefined",
+        hasRequire: "undefined"
+      });
+
+      const evalDynImport = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "await import('node:fs')" }
+      });
+      assert.equal(evalDynImport.result.isError, true);
+
+      // 4. beacon_eval enforces maxOutputChars truncation and hard-kills infinite loops
+      const evalTrunc = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "'x'.repeat(2000)", maxOutputChars: 500 }
+      });
+      assert.equal(evalTrunc.result.isError, false);
+      const truncPayload = JSON.parse(evalTrunc.result.content[0].text);
+      assert.equal(truncPayload.result.truncated, true);
+      assert.equal(truncPayload.result.maxOutputChars, 500);
+
+      const evalLoop = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "(() => { while (true) {} })()", timeoutMs: 250 }
+      });
+      assert.equal(evalLoop.result.isError, true);
+      assert.equal(JSON.parse(evalLoop.result.content[0].text).error.code, "PTC_TIMEOUT");
+
+      // 5. beacon_run: multi-step PTC, logs, attached screenshot, persistent state, session lifecycle, releaseAllInputs
+      rpcLog.length = 0;
+      const run1 = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: {
+          code: `
+            const obs = await beacon.observe({ include: ["player", "inventory"] });
+            state.startHealth = obs.player.health;
+            console.log("health", obs.player.health);
+            const aim = anglesTo(obs.player.pos, [10, 64, 4]);
+            await beacon.lookAt(aim.yaw, aim.pitch);
+            const shot = await beacon.screenshot({ attach: true });
+            return { yaw: aim.yaw, attached: shot.attached };
+          `
+        }
+      });
+      assert.equal(run1.result.isError, false);
+      assert.equal(run1.result.content[0].type, "image");
+      assert.equal(run1.result.content[0].mimeType, "image/png");
+      const run1Json = JSON.parse(run1.result.content[1].text);
+      assert.equal(run1Json.result.yaw, -90);
+      assert.equal(run1Json.result.attached, true);
+      assert.equal(run1Json.logs[0].text, "health 14");
+      assert.equal(run1Json.stats.releasedInputs, true);
+      assert.deepEqual(run1Json.stateKeys, ["startHealth"]);
+      assert.ok(rpcLog.some((r) => r.method === "beacon/safety/session" && r.params.action === "begin"));
+      assert.ok(rpcLog.some((r) => r.method === "beacon/runtime/set" && r.params.releaseAllInputs === true));
+      assert.ok(rpcLog.some((r) => r.method === "beacon/safety/session" && r.params.action === "end"));
+
+      // State persists across calls and clears with resetState
+      const run2 = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: { code: "return state.startHealth;" }
+      });
+      assert.equal(JSON.parse(run2.result.content[0].text).result, 14);
+
+      const run3 = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: { resetState: true, code: "return state.startHealth ?? null;" }
+      });
+      assert.equal(JSON.parse(run3.result.content[0].text).result, null);
+
+      // 6. beacon_run terminates immediately on AI_CONTROL_ABORTED without trailing mutating releaseAllInputs
+      rpcLog.length = 0;
+      abortNextMutating = true;
+      const runAborted = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: {
+          code: `
+            try {
+              await beacon.swing("main");
+            } catch (e) {
+              console.log("should not catch abort");
+            }
+            return "unreachable";
+          `
+        }
+      });
+      assert.equal(runAborted.result.isError, true);
+      const abortJson = JSON.parse(runAborted.result.content[0].text);
+      assert.equal(abortJson.error.code, "AI_CONTROL_ABORTED");
+      assert.equal(abortJson.stats.aborted, true);
+      assert.equal(abortJson.stats.releasedInputs, false);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/runtime/set"), false);
     } finally {
       await client.close();
       await mockServer.close();

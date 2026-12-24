@@ -189,7 +189,7 @@ class LiveBridgeAndAgentE2ETest {
             sendMcpNotification(nodeIn, "notifications/initialized", new JsonObject());
 
             JsonObject toolsResp = sendMcpRequest(nodeIn, nodeOut, seq++, "tools/list", new JsonObject());
-            assertEquals(38, toolsResp.getAsJsonObject("result").getAsJsonArray("tools").size());
+            assertEquals(42, toolsResp.getAsJsonObject("result").getAsJsonArray("tools").size());
 
             // 2. Real beacon_health + beacon://status via BEACON_RUNTIME_FILE + Bearer auth
             JsonObject healthTool = callTool(nodeIn, nodeOut, seq++, "beacon_health", new JsonObject());

@@ -12,6 +12,8 @@ import dev.akkariin.beacon.safety.SafetyController;
 import dev.akkariin.beacon.service.debug.DebugRpcRegistrar;
 import dev.akkariin.beacon.service.debug.FabricEventService;
 import dev.akkariin.beacon.service.debug.LogService;
+import dev.akkariin.beacon.service.expr.ObserveService;
+import dev.akkariin.beacon.service.expr.WaitUntilService;
 import dev.akkariin.beacon.service.server.ServerAndIntegrationRpcRegistrar;
 import dev.akkariin.beacon.service.ui.BeaconKeyMappings;
 import dev.akkariin.beacon.service.ui.SafetyOverlayRenderer;
@@ -20,6 +22,7 @@ import dev.akkariin.beacon.test.BeaconAutoValidator;
 import dev.akkariin.beacon.ui.BeaconConfigScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -56,6 +59,7 @@ public final class BeaconClient implements ClientModInitializer {
     private BeaconConfig config;
     private SafetyController safetyController;
     private ClientThreadExecutor clientExecutor;
+    private WaitUntilService waitUntilService;
     private RpcDispatcher dispatcher;
     private volatile IpcServer ipcServer;
     private Thread shutdownHook;
@@ -122,7 +126,17 @@ public final class BeaconClient implements ClientModInitializer {
         SafetyOverlayRenderer.register(this.safetyController);
 
         this.dispatcher = new RpcDispatcher(safetyController);
-        WorldAndUiRpcRegistrar.register(this.dispatcher, minecraft, this.clientExecutor, this.safetyController);
+        ObserveService observeService = new ObserveService(this.safetyController, this.clientExecutor);
+        this.waitUntilService = new WaitUntilService(observeService, minecraft, this.safetyController);
+        ClientTickEvents.END_CLIENT_TICK.register(client -> this.waitUntilService.onClientTick());
+        WorldAndUiRpcRegistrar.register(
+                this.dispatcher,
+                minecraft,
+                this.clientExecutor,
+                this.safetyController,
+                observeService,
+                this.waitUntilService
+        );
         DebugRpcRegistrar.register(this.dispatcher);
         ServerAndIntegrationRpcRegistrar.register(this.dispatcher);
 
@@ -161,6 +175,9 @@ public final class BeaconClient implements ClientModInitializer {
         }
         if (ipcServer != null) {
             ipcServer.stop();
+        }
+        if (waitUntilService != null) {
+            waitUntilService.shutdown();
         }
         if (safetyController != null) {
             safetyController.shutdown();

@@ -580,6 +580,71 @@ public final class BeaconAutoValidator {
             assertTrue(opts.has("fov") && opts.has("renderDistance"), "options fields");
         });
 
+        // 3b. PTC Primitives — Single-tick Observe & Tick-driven WaitUntil
+        runCheck("PTC beacon/observe & beacon/wait_until", passed, failed, () -> {
+            JsonObject obsParams = new JsonObject();
+            JsonArray include = new JsonArray();
+            include.add("player");
+            include.add("world");
+            include.add("blocks");
+            include.add("inventory");
+            include.add("screen");
+            include.add("chat");
+            include.add("safety");
+            obsParams.add("include", include);
+            obsParams.addProperty("blockRadius", 1);
+            obsParams.addProperty("excludeAir", true);
+            JsonObject obs = callSuccess(http, baseUrl, token, seq, "beacon/observe", obsParams);
+            assertTrue(obs.get("inWorld").getAsBoolean(), "expected observe.inWorld=true");
+            assertTrue(obs.has("gameTime") && obs.has("latestChatSeq") && obs.has("latestPacketSeq"),
+                    "expected observe metadata fields");
+            assertTrue(obs.getAsJsonObject("player").has("health"), "expected observe.player.health");
+            assertTrue(obs.getAsJsonObject("world").has("dimension"), "expected observe.world.dimension");
+            assertTrue(obs.getAsJsonObject("inventory").getAsJsonArray("slots").size() >= 41,
+                    "expected observe.inventory slots >= 41");
+            assertTrue(obs.getAsJsonObject("blocks").has("blocks"), "expected observe.blocks.blocks");
+            assertTrue(obs.getAsJsonObject("safety").has("state"), "expected observe.safety.state");
+
+            // Immediate tick-0 match
+            JsonObject immediate = new JsonObject();
+            immediate.addProperty("expr", "player.health > 0 && inWorld");
+            immediate.addProperty("timeoutMs", 2000);
+            immediate.addProperty("includeSnapshot", false);
+            JsonObject immRes = callSuccess(http, baseUrl, token, seq, "beacon/wait_until", immediate);
+            assertTrue(immRes.get("matched").getAsBoolean(), "expected immediate wait_until match");
+            assertEquals("MATCHED", immRes.get("reason").getAsString(), "immediate reason");
+
+            // Multi-tick wait triggered asynchronously by look_at changing player.yaw
+            float startYaw = obs.getAsJsonObject("player").get("yaw").getAsFloat();
+            JsonObject waitChanged = new JsonObject();
+            waitChanged.addProperty("expr", "changed('player.yaw')");
+            waitChanged.addProperty("timeoutMs", 5000);
+            waitChanged.addProperty("pollEveryTicks", 1);
+            CompletableFuture<JsonObject> waitFut = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return callSuccess(http, baseUrl, token, seq, "beacon/wait_until", waitChanged);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            Thread.sleep(150);
+            JsonObject lookParams = new JsonObject();
+            lookParams.addProperty("action", "look_at");
+            lookParams.addProperty("yaw", startYaw + 15.0f);
+            lookParams.addProperty("pitch", 0.0f);
+            callSuccess(http, baseUrl, token, seq, "beacon/player/control", lookParams);
+            JsonObject changedRes = waitFut.get(5, TimeUnit.SECONDS);
+            assertTrue(changedRes.get("matched").getAsBoolean(), "expected changed('player.yaw') match");
+            assertEquals("MATCHED", changedRes.get("reason").getAsString(), "changed reason");
+
+            // Invalid expression syntax rejected cleanly
+            JsonObject badExpr = new JsonObject();
+            badExpr.addProperty("expr", "exec('nope')");
+            JsonObject badErr = callError(http, baseUrl, token, seq, "beacon/wait_until", badExpr);
+            assertEquals(RpcErrorCode.INVALID_PARAMS.name(), badErr.get("code").getAsString(),
+                    "invalid wait_until expression rejection");
+        });
+
         // 4. R4 — Mods, Integrations, AccountSwitch, ViaFabricPlus, Servers
         runCheck("R4 beacon/mods/list & beacon/integrations/status", passed, failed, () -> {
             JsonObject mods = callSuccess(http, baseUrl, token, seq, "beacon/mods/list", null);
