@@ -596,14 +596,29 @@ export function createPtcRuntime() {
     }
 
     const permFlag = resolvePermissionFlag();
-    const child = spawn(
-      process.execPath,
-      [permFlag, "--input-type=module", "-e", SANDBOX_BOOTSTRAP],
-      {
-        env: {},
-        stdio: ["ignore", "ignore", "pipe", "ipc"]
-      }
-    );
+    let child;
+    try {
+      child = spawn(
+        process.execPath,
+        [permFlag, "--input-type=module"],
+        {
+          env: {},
+          stdio: ["pipe", "ignore", "pipe", "ipc"]
+        }
+      );
+    } catch (err) {
+      throw new IpcRpcError(
+        "EXECUTION_ERROR",
+        `Failed to launch PTC sandbox: ${err?.message || String(err)}`
+      );
+    }
+
+    if (child.stdin) {
+      child.stdin.on("error", () => {
+        // Ignore EPIPE/EOF errors if the child exits early; exit/error handlers report the failure.
+      });
+      child.stdin.end(SANDBOX_BOOTSTRAP, "utf8");
+    }
 
     if (child.stderr) {
       child.stderr.on("data", (chunk) => {
