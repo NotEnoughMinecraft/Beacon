@@ -3,6 +3,8 @@ package dev.akkariin.beacon.service.ui;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.ControlMode;
 import dev.akkariin.beacon.ipc.RpcDispatcher;
+import dev.akkariin.beacon.ipc.RpcErrorCode;
+import dev.akkariin.beacon.ipc.RpcException;
 import dev.akkariin.beacon.safety.SafetyController;
 import dev.akkariin.beacon.service.expr.ObserveService;
 import dev.akkariin.beacon.service.expr.WaitUntilService;
@@ -113,14 +115,26 @@ public final class WorldAndUiRpcRegistrar {
 
         // R2: Screenshot / Screen Inspect & Action / Input Mouse & Keyboard / KeyMappings
         dispatcher.register("beacon/screenshot", ControlMode.READ_ONLY, ctx -> {
-            boolean includeOverlay = ctx.optBoolean("includeOverlay", false);
-            return screenshotService.capture(clientExecutor, includeOverlay, ctx.timeoutMs())
+            ScreenshotOptions options = ScreenshotOptions.fromContext(ctx);
+            return screenshotService.capture(clientExecutor, options, ctx.timeoutMs())
                     .thenApply(json -> json);
         });
 
-        dispatcher.register("beacon/screen/inspect", ControlMode.READ_ONLY, ctx ->
-                clientExecutor.supplyAsync(() -> screenService.inspect(client), ctx.timeoutMs())
-        );
+        dispatcher.register("beacon/screen/inspect", ControlMode.READ_ONLY, ctx -> {
+            boolean includeScreenshot = ctx.optBoolean("includeScreenshot", false);
+            if (!includeScreenshot) {
+                if (ScreenshotOptions.hasAnyImageParam(ctx)) {
+                    throw new RpcException(
+                            RpcErrorCode.INVALID_PARAMS,
+                            "Parameters 'includeOverlay', 'scale', 'maxWidth', 'maxHeight', and 'crop' require 'includeScreenshot=true'"
+                    );
+                }
+                return clientExecutor.supplyAsync(() -> screenService.inspect(client), ctx.timeoutMs());
+            }
+            ScreenshotOptions options = ScreenshotOptions.fromContext(ctx);
+            return screenshotService.captureWithScreen(clientExecutor, screenService, options, ctx.timeoutMs())
+                    .thenApply(json -> json);
+        });
 
         dispatcher.register("beacon/screen/action", ControlMode.MUTATING, ctx ->
                 clientExecutor.supplyAsync(() -> screenService.action(client, ctx), ctx.timeoutMs())

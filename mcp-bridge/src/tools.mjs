@@ -9,6 +9,52 @@ const CONTROL_MODES = {
   MUTATING: "MUTATING"
 };
 
+const IMAGE_PARAM_KEYS = ["includeOverlay", "scale", "maxWidth", "maxHeight", "crop"];
+
+const IMAGE_TRANSFORM_SCHEMA_PROPERTIES = {
+  includeOverlay: {
+    type: "boolean",
+    default: false,
+    description: "Whether to include the Beacon R5 safety overlay in the captured frame (defaults to false so screenshots are clean)."
+  },
+  scale: {
+    type: "number",
+    exclusiveMinimum: 0,
+    maximum: 1,
+    description: "Optional downscale factor in (0, 1] applied after any crop (preserves aspect ratio)."
+  },
+  maxWidth: {
+    type: "integer",
+    minimum: 1,
+    maximum: 7680,
+    description: "Optional maximum output width in pixels (only downscales, preserves aspect ratio)."
+  },
+  maxHeight: {
+    type: "integer",
+    minimum: 1,
+    maximum: 4320,
+    description: "Optional maximum output height in pixels (only downscales, preserves aspect ratio)."
+  },
+  crop: {
+    type: "object",
+    additionalProperties: false,
+    required: ["x", "y", "width", "height"],
+    description: "Optional crop rectangle applied before downscaling. Partially out-of-bounds right/bottom edges are clamped and reported in metadata.",
+    properties: {
+      x: { type: "number", minimum: 0, description: "Left coordinate (>= 0)." },
+      y: { type: "number", minimum: 0, description: "Top coordinate (>= 0)." },
+      width: { type: "number", exclusiveMinimum: 0, description: "Crop width (> 0)." },
+      height: { type: "number", exclusiveMinimum: 0, description: "Crop height (> 0)." },
+      coordMode: {
+        type: "string",
+        enum: ["pixel", "gui"],
+        default: "pixel",
+        description: "Coordinate space for x/y/width/height: 'pixel' (framebuffer pixels, default) or 'gui' (Minecraft GUI-scaled units matching beacon_screen_inspect widgets)."
+      }
+    }
+  }
+};
+
 export function createToolRegistry(options = {}) {
   const workspaceDir = path.resolve(
     options.workspaceDir || process.env.BEACON_MCP_WORKSPACE_DIR || process.cwd()
@@ -275,7 +321,7 @@ function buildToolDefinitions() {
     // =========================================================================
     {
       name: "beacon_screenshot",
-      description: "Capture the Minecraft client framebuffer as a PNG image and return an MCP image content block plus screen/resolution metadata. Optionally writes the PNG to savePath inside the MCP workspace.",
+      description: "Capture the Minecraft client framebuffer as a PNG image and return an MCP image content block plus screen/resolution metadata. Supports optional cropping (pixel or GUI coords), downscaling (scale/maxWidth/maxHeight, aspect-ratio preserving), and writing the resulting PNG to savePath inside the MCP workspace.",
       annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
       inputSchema: {
         type: "object",
@@ -285,11 +331,7 @@ function buildToolDefinitions() {
             type: "string",
             description: "Optional relative path within the MCP workspace where the PNG should also be saved."
           },
-          includeOverlay: {
-            type: "boolean",
-            default: false,
-            description: "Whether to include the Beacon R5 safety overlay in the captured frame (defaults to false so screenshots are clean)."
-          }
+          ...IMAGE_TRANSFORM_SCHEMA_PROPERTIES
         }
       },
       async execute(args, ipcClient, ctx) {
@@ -304,6 +346,7 @@ function buildToolDefinitions() {
         const rpcParams = {
           includeOverlay: args.includeOverlay !== undefined ? args.includeOverlay : false
         };
+        copyImageTransformParams(args, rpcParams);
         if (resolvedSavePath !== null) {
           rpcParams.savePath = args.savePath;
         }
@@ -321,18 +364,7 @@ function buildToolDefinitions() {
           await fs.writeFile(resolvedSavePath, pngBytes);
         }
 
-        const metadata = {
-          mimeType,
-          width: result.width,
-          height: result.height,
-          guiScaledWidth: result.guiScaledWidth,
-          guiScaledHeight: result.guiScaledHeight,
-          guiScale: result.guiScale,
-          screenClass: result.screenClass ?? null
-        };
-        if (result.viewport) {
-          metadata.viewport = result.viewport;
-        }
+        const metadata = extractScreenshotMetadata(result, mimeType);
         if (resolvedSavePath !== null) {
           metadata.savedPath = resolvedSavePath;
         } else if (result.savedPath) {
@@ -357,13 +389,65 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_screen_inspect",
-      description: "Inspect the currently open Minecraft Screen object, including widgets (buttons, text boxes, sliders) and container slots.",
-      rpcMethod: "beacon/screen/inspect",
+      description: "Inspect the currently open Minecraft Screen object, including widgets (buttons, text boxes, sliders) and container slots. Set includeScreenshot=true to also capture a frame-synchronized PNG screenshot (with optional crop and downscale parameters) in the same response.",
       annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
       inputSchema: {
         type: "object",
         additionalProperties: false,
-        properties: {}
+        properties: {
+          includeScreenshot: {
+            type: "boolean",
+            default: false,
+            description: "If true, also capture a frame-synchronized PNG image alongside the screen metadata (required when passing includeOverlay, scale, maxWidth, maxHeight, or crop)."
+          },
+          ...IMAGE_TRANSFORM_SCHEMA_PROPERTIES
+        }
+      },
+      async execute(args, ipcClient) {
+        const includeScreenshot = args.includeScreenshot === true;
+        if (!includeScreenshot) {
+          if (IMAGE_PARAM_KEYS.some((key) => args[key] !== undefined)) {
+            throw new IpcRpcError(
+              "INVALID_PARAMS",
+              "Parameters 'includeOverlay', 'scale', 'maxWidth', 'maxHeight', and 'crop' require 'includeScreenshot=true'"
+            );
+          }
+          const result = await ipcClient.callRpc("beacon/screen/inspect", {});
+          return textJsonResult(result);
+        }
+
+        const rpcParams = {
+          includeScreenshot: true,
+          includeOverlay: args.includeOverlay !== undefined ? args.includeOverlay : false
+        };
+        copyImageTransformParams(args, rpcParams);
+
+        const result = await ipcClient.callRpc("beacon/screen/inspect", rpcParams, { rpcTimeoutMs: 15000 });
+        const screenshot = result?.screenshot;
+        const imageBase64 = screenshot?.imageBase64;
+        if (typeof imageBase64 !== "string" || imageBase64.length === 0) {
+          throw new IpcRpcError("EXECUTION_ERROR", "Mod screen/inspect response missing screenshot.imageBase64");
+        }
+        const mimeType = screenshot.mimeType || "image/png";
+        const payload = {
+          ...result,
+          screenshot: extractScreenshotMetadata(screenshot, mimeType)
+        };
+
+        return {
+          content: [
+            {
+              type: "image",
+              data: imageBase64,
+              mimeType
+            },
+            {
+              type: "text",
+              text: JSON.stringify(payload, null, 2)
+            }
+          ],
+          isError: false
+        };
       }
     },
     {
@@ -1249,59 +1333,116 @@ function validateRequiredAndTypes(tool, args) {
     }
   }
 
-  const props = tool.inputSchema?.properties ?? {};
-  for (const [key, value] of Object.entries(args)) {
+  validateObjectProperties(tool.name, "", tool.inputSchema, args, true);
+}
+
+function validateObjectProperties(toolName, prefix, schema, obj, skipTopRequired = false) {
+  if (!schema || typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+    return;
+  }
+  if (!skipTopRequired && Array.isArray(schema.required)) {
+    for (const field of schema.required) {
+      if (obj[field] === undefined || obj[field] === null || obj[field] === "") {
+        const fieldPath = prefix ? `${prefix}.${field}` : field;
+        throw new IpcRpcError("INVALID_PARAMS", `Missing required parameter '${fieldPath}' for tool '${toolName}'`, {
+          tool: toolName,
+          missingField: fieldPath
+        });
+      }
+    }
+  }
+
+  const props = schema.properties ?? {};
+  for (const [key, value] of Object.entries(obj)) {
     if (value === undefined) {
       continue;
     }
-    const schema = props[key];
-    if (!schema && tool.inputSchema?.additionalProperties === false) {
-      throw new IpcRpcError("INVALID_PARAMS", `Unknown parameter '${key}' for tool '${tool.name}'`, {
-        tool: tool.name,
-        unknownField: key
+    const fieldPath = prefix ? `${prefix}.${key}` : key;
+    const propSchema = props[key];
+    if (!propSchema && schema.additionalProperties === false) {
+      throw new IpcRpcError("INVALID_PARAMS", `Unknown parameter '${fieldPath}' for tool '${toolName}'`, {
+        tool: toolName,
+        unknownField: fieldPath
       });
     }
-    if (!schema) {
+    if (!propSchema) {
       continue;
     }
 
-    if (schema.type !== undefined) {
-      const allowedTypes = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (propSchema.type !== undefined) {
+      const allowedTypes = Array.isArray(propSchema.type) ? propSchema.type : [propSchema.type];
       const matchesType = allowedTypes.some((expectedType) => matchesJsonSchemaType(value, expectedType));
       if (!matchesType) {
         throw new IpcRpcError(
           "INVALID_PARAMS",
-          `Invalid type for '${key}' in tool '${tool.name}': expected ${allowedTypes.join(" | ")}`,
-          { tool: tool.name, field: key, expectedType: schema.type, actualType: describeValueType(value) }
+          `Invalid type for '${fieldPath}' in tool '${toolName}': expected ${allowedTypes.join(" | ")}`,
+          { tool: toolName, field: fieldPath, expectedType: propSchema.type, actualType: describeValueType(value) }
         );
       }
     }
 
-    if (schema.enum && !schema.enum.includes(value)) {
+    if (propSchema.enum && !propSchema.enum.includes(value)) {
       throw new IpcRpcError(
         "INVALID_PARAMS",
-        `Invalid value for '${key}' in tool '${tool.name}': expected one of [${schema.enum.join(", ")}]`,
-        { tool: tool.name, field: key, value, allowed: schema.enum }
+        `Invalid value for '${fieldPath}' in tool '${toolName}': expected one of [${propSchema.enum.join(", ")}]`,
+        { tool: toolName, field: fieldPath, value, allowed: propSchema.enum }
       );
     }
 
     if (typeof value === "number") {
-      if (typeof schema.minimum === "number" && value < schema.minimum) {
+      if (typeof propSchema.minimum === "number" && value < propSchema.minimum) {
         throw new IpcRpcError(
           "INVALID_PARAMS",
-          `Value for '${key}' in tool '${tool.name}' (${value}) is below minimum ${schema.minimum}`,
-          { tool: tool.name, field: key, value, minimum: schema.minimum }
+          `Value for '${fieldPath}' in tool '${toolName}' (${value}) is below minimum ${propSchema.minimum}`,
+          { tool: toolName, field: fieldPath, value, minimum: propSchema.minimum }
         );
       }
-      if (typeof schema.maximum === "number" && value > schema.maximum) {
+      if (typeof propSchema.exclusiveMinimum === "number" && value <= propSchema.exclusiveMinimum) {
         throw new IpcRpcError(
           "INVALID_PARAMS",
-          `Value for '${key}' in tool '${tool.name}' (${value}) exceeds maximum ${schema.maximum}`,
-          { tool: tool.name, field: key, value, maximum: schema.maximum }
+          `Value for '${fieldPath}' in tool '${toolName}' (${value}) must be greater than ${propSchema.exclusiveMinimum}`,
+          { tool: toolName, field: fieldPath, value, exclusiveMinimum: propSchema.exclusiveMinimum }
+        );
+      }
+      if (typeof propSchema.maximum === "number" && value > propSchema.maximum) {
+        throw new IpcRpcError(
+          "INVALID_PARAMS",
+          `Value for '${fieldPath}' in tool '${toolName}' (${value}) exceeds maximum ${propSchema.maximum}`,
+          { tool: toolName, field: fieldPath, value, maximum: propSchema.maximum }
         );
       }
     }
+
+    if (propSchema.type === "object" && value !== null && typeof value === "object" && !Array.isArray(value)) {
+      validateObjectProperties(toolName, fieldPath, propSchema, value, false);
+    }
   }
+}
+
+function copyImageTransformParams(args, target) {
+  for (const key of ["scale", "maxWidth", "maxHeight", "crop"]) {
+    if (args[key] !== undefined) {
+      target[key] = args[key];
+    }
+  }
+}
+
+function extractScreenshotMetadata(result, mimeType) {
+  const metadata = {
+    mimeType,
+    width: result.width,
+    height: result.height,
+    guiScaledWidth: result.guiScaledWidth,
+    guiScaledHeight: result.guiScaledHeight,
+    guiScale: result.guiScale,
+    screenClass: result.screenClass ?? null
+  };
+  for (const key of ["originalWidth", "originalHeight", "scaled", "scaleFactor", "cropped", "crop", "viewport"]) {
+    if (result[key] !== undefined) {
+      metadata[key] = result[key];
+    }
+  }
+  return metadata;
 }
 
 function matchesJsonSchemaType(value, expectedType) {

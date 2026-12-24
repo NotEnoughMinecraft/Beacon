@@ -118,10 +118,10 @@ Without `-javaagent`, Beacon runs normally and `beacon_bytecode_patch` cleanly r
 - `beacon_player_control` (`MUTATING`): `set_hotbar_slot`, `look_at`, `attack_entity`, `interact_entity`, `swing_hand`, `disconnect`
 
 ### R2 — Screenshots, Virtual Viewport, Screen UI, Computer-Use Input & Runtime Isolation
-- `beacon_screenshot` (`READ_ONLY`): Frame-synchronized PNG capture (`includeOverlay` defaults to `false` for clean frames; pass `true` to include the R5 overlay; includes viewport metadata; optional `savePath`)
+- `beacon_screenshot` (`READ_ONLY`): Frame-synchronized PNG capture (`includeOverlay` defaults to `false` for clean frames; optional `crop { x, y, width, height, coordMode: "pixel" | "gui" }`, `scale` in `(0, 1]`, `maxWidth`, `maxHeight` preserving aspect ratio, viewport/transform metadata, and `savePath`)
 - `beacon_viewport` (`READ_ONLY` / `MUTATING`): Browser-like `get`, `set`, `reset` viewport dimensions (`mode: "virtual"` default works even when minimized or larger than Xvfb/desktop without resizing the host window; optional `guiScale` override and `mode: "window"`)
 - `beacon_runtime_control` (`READ_ONLY` / `MUTATING`): Inspect/override `noHostMouseGrab`, `runInBackground`, `backgroundFps`, release host mouse grab without warping, or `release_all` AI-held virtual inputs
-- `beacon_screen_inspect` (`READ_ONLY`): Inspect active `Screen`, widgets (including bounded nested `ContainerEventHandler` children), and container slots
+- `beacon_screen_inspect` (`READ_ONLY`): Inspect active `Screen`, widgets (including bounded nested `ContainerEventHandler` children), and container slots; pass `includeScreenshot: true` to attach a frame-synchronized PNG using the same `includeOverlay`, `crop`, `scale`, `maxWidth`, and `maxHeight` options
 - `beacon_screen_action` (`MUTATING`): `click_widget`, `set_text`, `focus_widget`, `click_slot`, `close`
 - `beacon_input_mouse` (`MUTATING`): Synthetic `move`, `move_relative` (in-world camera turning via MC sensitivity), `click`, `down`, `up`, `scroll`, `drag`, `release_all` (`gui` or `window` coords; boolean `shift`/`ctrl`/`alt`/`super` flags; `holdMs` up to `15000` ms) — never grabs or warps the host OS cursor during AI control
 - `beacon_input_keyboard` (`MUTATING`): Synthetic `press`, `release`, `tap`, `type_text` (optional `submit`), `release_all` (`name`, `sdl_scancode`, or `glfw`; boolean `shift`/`ctrl`/`alt`/`super` flags; `holdMs` up to `15000` ms) — isolated from host OS keyboard polling, persistent across RPC calls

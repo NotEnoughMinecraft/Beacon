@@ -323,6 +323,31 @@ public final class BeaconAutoValidator {
             p2.addProperty("includeOverlay", false);
             JsonObject r2 = callSuccess(http, baseUrl, token, seq, "beacon/screenshot", p2);
             verifyPngBase64(r2);
+
+            int origW = r2.get("width").getAsInt();
+            int origH = r2.get("height").getAsInt();
+            JsonObject pScaled = new JsonObject();
+            pScaled.addProperty("scale", 0.5);
+            JsonObject rScaled = callSuccess(http, baseUrl, token, seq, "beacon/screenshot", pScaled);
+            verifyPngBase64(rScaled);
+            assertEquals(origW, rScaled.get("originalWidth").getAsInt(), "scaled originalWidth");
+            assertEquals(origH, rScaled.get("originalHeight").getAsInt(), "scaled originalHeight");
+            assertEquals(Math.max(1, (int) Math.round(origW * 0.5)), rScaled.get("width").getAsInt(), "scaled width");
+            assertEquals(Math.max(1, (int) Math.round(origH * 0.5)), rScaled.get("height").getAsInt(), "scaled height");
+            assertTrue(rScaled.get("scaled").getAsBoolean(), "expected scaled=true");
+
+            JsonObject pCrop = new JsonObject();
+            JsonObject cropObj = new JsonObject();
+            cropObj.addProperty("x", Math.min(20, origW - 1));
+            cropObj.addProperty("y", Math.min(10, origH - 1));
+            cropObj.addProperty("width", Math.min(200, origW));
+            cropObj.addProperty("height", Math.min(100, origH));
+            pCrop.add("crop", cropObj);
+            pCrop.addProperty("maxWidth", 100);
+            JsonObject rCrop = callSuccess(http, baseUrl, token, seq, "beacon/screenshot", pCrop);
+            verifyPngBase64(rCrop);
+            assertTrue(rCrop.get("cropped").getAsBoolean(), "expected cropped=true");
+            assertTrue(rCrop.get("width").getAsInt() <= 100, "expected cropped+scaled width <= 100");
         });
 
         runCheck("R2 beacon/screen/inspect & beacon/screen/action (PauseScreen)", passed, failed, () -> {
@@ -333,6 +358,16 @@ public final class BeaconAutoValidator {
                 assertTrue(inspect.get("className").getAsString().contains("PauseScreen"),
                         "expected PauseScreen class");
                 assertTrue(inspect.getAsJsonArray("widgets").size() > 0, "expected PauseScreen widgets");
+
+                JsonObject inspectImgParams = new JsonObject();
+                inspectImgParams.addProperty("includeScreenshot", true);
+                inspectImgParams.addProperty("maxWidth", 320);
+                JsonObject inspectWithImg = callSuccess(http, baseUrl, token, seq, "beacon/screen/inspect", inspectImgParams);
+                assertTrue(inspectWithImg.get("active").getAsBoolean(), "expected PauseScreen active with screenshot");
+                assertTrue(inspectWithImg.has("screenshot"), "expected screenshot object");
+                JsonObject screenShot = inspectWithImg.getAsJsonObject("screenshot");
+                verifyPngBase64(screenShot);
+                assertTrue(screenShot.get("width").getAsInt() <= 320, "expected screen inspect screenshot width <= 320");
 
                 JsonObject closeParams = new JsonObject();
                 closeParams.addProperty("action", "close");
@@ -1075,8 +1110,17 @@ public final class BeaconAutoValidator {
                 bytes[0] == (byte) 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47,
                 "Invalid PNG magic header"
         );
-        assertTrue(screenshotResult.get("width").getAsInt() > 0, "screenshot width <= 0");
-        assertTrue(screenshotResult.get("height").getAsInt() > 0, "screenshot height <= 0");
+        int expectedW = screenshotResult.get("width").getAsInt();
+        int expectedH = screenshotResult.get("height").getAsInt();
+        assertTrue(expectedW > 0, "screenshot width <= 0");
+        assertTrue(expectedH > 0, "screenshot height <= 0");
+        // Verify PNG IHDR chunk dimensions match reported metadata
+        int ihdrW = ((bytes[16] & 0xFF) << 24) | ((bytes[17] & 0xFF) << 16)
+                | ((bytes[18] & 0xFF) << 8) | (bytes[19] & 0xFF);
+        int ihdrH = ((bytes[20] & 0xFF) << 24) | ((bytes[21] & 0xFF) << 16)
+                | ((bytes[22] & 0xFF) << 8) | (bytes[23] & 0xFF);
+        assertEquals(expectedW, ihdrW, "PNG IHDR width");
+        assertEquals(expectedH, ihdrH, "PNG IHDR height");
     }
 
     private static void runOnClientAndWait(Minecraft client, Runnable task) throws Exception {

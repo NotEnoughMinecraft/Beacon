@@ -365,12 +365,53 @@ describe("Beacon MCP Bridge E2E", () => {
               result: {
                 imageBase64: SAMPLE_PNG_BUFFER.toString("base64"),
                 mimeType: "image/png",
-                width: 1,
-                height: 1,
-                guiScaledWidth: 1,
-                guiScaledHeight: 1,
-                guiScale: 1,
+                width: params.maxWidth ? Math.min(1, params.maxWidth) : 1,
+                height: params.maxHeight ? Math.min(1, params.maxHeight) : 1,
+                originalWidth: 1280,
+                originalHeight: 720,
+                scaled: Boolean(params.scale || params.maxWidth || params.maxHeight),
+                scaleFactor: params.scale ?? 0.5,
+                cropped: Boolean(params.crop),
+                ...(params.crop ? { crop: { coordMode: params.crop.coordMode ?? "pixel", ...params.crop, clamped: false } } : {}),
+                guiScaledWidth: 640,
+                guiScaledHeight: 360,
+                guiScale: 2,
                 screenClass: "net.minecraft.client.gui.screens.TitleScreen"
+              }
+            };
+          case "beacon/screen/inspect":
+            if (params.includeScreenshot === true) {
+              return {
+                ok: true,
+                result: {
+                  active: true,
+                  className: "net.minecraft.client.gui.screens.PauseScreen",
+                  widgets: [{ index: 0, x: 100, y: 50, width: 200, height: 20 }],
+                  screenshot: {
+                    imageBase64: SAMPLE_PNG_BUFFER.toString("base64"),
+                    mimeType: "image/png",
+                    width: 200,
+                    height: 100,
+                    originalWidth: 1280,
+                    originalHeight: 720,
+                    scaled: Boolean(params.scale || params.maxWidth || params.maxHeight),
+                    scaleFactor: params.scale ?? 0.5,
+                    cropped: Boolean(params.crop),
+                    ...(params.crop ? { crop: { coordMode: params.crop.coordMode ?? "pixel", ...params.crop, clamped: false } } : {}),
+                    guiScaledWidth: 640,
+                    guiScaledHeight: 360,
+                    guiScale: 2,
+                    screenClass: "net.minecraft.client.gui.screens.PauseScreen"
+                  }
+                }
+              };
+            }
+            return {
+              ok: true,
+              result: {
+                active: true,
+                className: "net.minecraft.client.gui.screens.PauseScreen",
+                widgets: [{ index: 0, x: 100, y: 50, width: 200, height: 20 }]
               }
             };
           case "beacon/logs/copy":
@@ -478,10 +519,16 @@ describe("Beacon MCP Bridge E2E", () => {
       const badResource = await client.request("resources/read", { uri: "beacon://unknown" });
       assert.equal(badResource.error.code, -32002);
 
-      // 3. beacon_screenshot image block + savePath
+      // 3. beacon_screenshot image block + savePath + crop/scale forwarding
       const shotRes = await client.request("tools/call", {
         name: "beacon_screenshot",
-        arguments: { savePath: "shots/frame.png", includeOverlay: false }
+        arguments: {
+          savePath: "shots/frame.png",
+          includeOverlay: false,
+          scale: 0.5,
+          maxWidth: 320,
+          crop: { x: 10, y: 20, width: 400, height: 200, coordMode: "gui" }
+        }
       });
       assert.equal(shotRes.result.isError, false);
       assert.equal(shotRes.result.content[0].type, "image");
@@ -490,8 +537,66 @@ describe("Beacon MCP Bridge E2E", () => {
       assert.deepEqual(decodedPng.subarray(0, 4), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
       const shotMeta = JSON.parse(shotRes.result.content[1].text);
       assert.equal(shotMeta.savedPath, path.join(tempDir, "shots", "frame.png"));
+      assert.equal(shotMeta.originalWidth, 1280);
+      assert.equal(shotMeta.originalHeight, 720);
+      assert.equal(shotMeta.scaled, true);
+      assert.equal(shotMeta.cropped, true);
+      assert.equal(shotMeta.crop.coordMode, "gui");
       const savedFile = await fs.readFile(shotMeta.savedPath);
       assert.deepEqual(savedFile, SAMPLE_PNG_BUFFER);
+      const lastShotRpc = rpcCalls.findLast((c) => c.method === "beacon/screenshot");
+      assert.equal(lastShotRpc.params.scale, 0.5);
+      assert.equal(lastShotRpc.params.maxWidth, 320);
+      assert.deepEqual(lastShotRpc.params.crop, { x: 10, y: 20, width: 400, height: 200, coordMode: "gui" });
+
+      // 3b. beacon_screen_inspect JSON-only default, includeScreenshot=true, and validation
+      const inspectJsonOnly = await client.request("tools/call", {
+        name: "beacon_screen_inspect",
+        arguments: {}
+      });
+      assert.equal(inspectJsonOnly.result.isError, false);
+      assert.equal(inspectJsonOnly.result.content.length, 1);
+      assert.equal(inspectJsonOnly.result.content[0].type, "text");
+      assert.equal(JSON.parse(inspectJsonOnly.result.content[0].text).active, true);
+
+      const inspectWithShot = await client.request("tools/call", {
+        name: "beacon_screen_inspect",
+        arguments: {
+          includeScreenshot: true,
+          scale: 0.5,
+          crop: { x: 100, y: 50, width: 200, height: 20, coordMode: "gui" }
+        }
+      });
+      assert.equal(inspectWithShot.result.isError, false);
+      assert.equal(inspectWithShot.result.content[0].type, "image");
+      assert.equal(inspectWithShot.result.content[0].mimeType, "image/png");
+      const inspectPayload = JSON.parse(inspectWithShot.result.content[1].text);
+      assert.equal(inspectPayload.active, true);
+      assert.equal(inspectPayload.screenshot.imageBase64, undefined);
+      assert.equal(inspectPayload.screenshot.originalWidth, 1280);
+      assert.equal(inspectPayload.screenshot.scaled, true);
+      assert.equal(inspectPayload.screenshot.cropped, true);
+      assert.equal(inspectPayload.screenshot.crop.coordMode, "gui");
+
+      const inspectBadCombo = await client.request("tools/call", {
+        name: "beacon_screen_inspect",
+        arguments: { scale: 0.5 }
+      });
+      assert.equal(inspectBadCombo.result.isError, true);
+      assert.equal(JSON.parse(inspectBadCombo.result.content[0].text).code, "INVALID_PARAMS");
+
+      for (const badArgs of [
+        { scale: 0 },
+        { scale: 1.5 },
+        { crop: { x: 0, y: 0, width: 100 } },
+        { crop: { x: 0, y: 0, width: 0, height: 100 } },
+        { crop: { x: 0, y: 0, width: 100, height: 100, coordMode: "window" } },
+        { crop: { x: 0, y: 0, width: 100, height: 100, bogus: 1 } }
+      ]) {
+        const bad = await client.request("tools/call", { name: "beacon_screenshot", arguments: badArgs });
+        assert.equal(bad.result.isError, true);
+        assert.equal(JSON.parse(bad.result.content[0].text).code, "INVALID_PARAMS");
+      }
 
       // Reject path traversal on screenshot savePath
       const badShot = await client.request("tools/call", {
@@ -997,6 +1102,32 @@ describe("Beacon MCP Bridge E2E", () => {
             }
           };
         }
+        if (method === "beacon/screen/inspect") {
+          return {
+            ok: true,
+            result: params.includeScreenshot
+              ? {
+                  active: true,
+                  className: "net.minecraft.client.gui.screens.PauseScreen",
+                  screenshot: {
+                    mimeType: "image/png",
+                    width: 640,
+                    height: 360,
+                    originalWidth: 1280,
+                    originalHeight: 720,
+                    scaled: true,
+                    scaleFactor: 0.5,
+                    cropped: false,
+                    guiScaledWidth: 640,
+                    guiScaledHeight: 360,
+                    guiScale: 2,
+                    screenClass: "net.minecraft.client.gui.screens.PauseScreen",
+                    imageBase64: SAMPLE_PNG_BUFFER.toString("base64")
+                  }
+                }
+              : { active: false }
+          };
+        }
         if (method === "beacon/safety/session") {
           if (abortNextMutating) {
             return {
@@ -1136,16 +1267,21 @@ describe("Beacon MCP Bridge E2E", () => {
             const aim = anglesTo(obs.player.pos, [10, 64, 4]);
             await beacon.lookAt(aim.yaw, aim.pitch);
             const shot = await beacon.screenshot({ attach: true });
-            return { yaw: aim.yaw, attached: shot.attached };
+            const scr = await beacon.screen({ includeScreenshot: true, scale: 0.5, attach: true });
+            return { yaw: aim.yaw, attached: shot.attached, screenAttached: scr.attached, screenActive: scr.active };
           `
         }
       });
       assert.equal(run1.result.isError, false);
       assert.equal(run1.result.content[0].type, "image");
       assert.equal(run1.result.content[0].mimeType, "image/png");
-      const run1Json = JSON.parse(run1.result.content[1].text);
+      assert.equal(run1.result.content[1].type, "image");
+      assert.equal(run1.result.content[1].mimeType, "image/png");
+      const run1Json = JSON.parse(run1.result.content[2].text);
       assert.equal(run1Json.result.yaw, -90);
       assert.equal(run1Json.result.attached, true);
+      assert.equal(run1Json.result.screenAttached, true);
+      assert.equal(run1Json.result.screenActive, true);
       assert.equal(run1Json.logs[0].text, "health 14");
       assert.equal(run1Json.stats.releasedInputs, true);
       assert.deepEqual(run1Json.stateKeys, ["startHealth"]);

@@ -299,7 +299,10 @@ function buildBeaconApi(mode) {
       }
       return rpcCall("beacon_wait_until", exprOrOpts || {});
     },
-    screen: () => rpcCall("beacon_screen_inspect", {}),
+    screen: (args = {}) => {
+      const { attach, ...rest } = args || {};
+      return rpcCall("beacon_screen_inspect", rest, { attachImage: attach === true });
+    },
     keybindings: (args = {}) => rpcCall("beacon_keybindings_list", args),
     logs: (args = {}) => rpcCall("beacon_logs_read", args),
     packets: (args = {}) => rpcCall("beacon_packet_capture", args),

@@ -14,6 +14,7 @@ import dev.akkariin.beacon.mixin.render.MouseHandlerAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.Screen;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,17 +25,20 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * R2 frame-synchronized screenshot service ({@code beacon/screenshot}).
+ * R2 frame-synchronized screenshot service ({@code beacon/screenshot} and optional image capture
+ * for {@code beacon/screen/inspect}).
  *
  * <p>Requests are queued and drained at {@code GameRenderer#render()} {@code @At("TAIL")} so captures
  * always contain a complete rendered frame, and {@code includeOverlay=false} suppresses the R5
- * safety overlay for that frame only.</p>
+ * safety overlay for that frame only. Optional crop and downscale transforms are applied directly
+ * on {@link NativeImage} before PNG encoding.</p>
  */
 public final class ScreenshotService {
 
     private record CaptureRequest(
             CompletableFuture<JsonObject> future,
-            boolean includeOverlay
+            ScreenshotOptions options,
+            @Nullable ScreenService screenService
     ) {
     }
 
@@ -43,12 +47,31 @@ public final class ScreenshotService {
 
     public CompletableFuture<JsonObject> capture(
             ClientThreadExecutor executor,
-            boolean includeOverlay,
+            ScreenshotOptions options,
             long timeoutMs
     ) {
+        return enqueueCapture(executor, options, null, timeoutMs);
+    }
+
+    public CompletableFuture<JsonObject> captureWithScreen(
+            ClientThreadExecutor executor,
+            ScreenService screenService,
+            ScreenshotOptions options,
+            long timeoutMs
+    ) {
+        return enqueueCapture(executor, options, screenService, timeoutMs);
+    }
+
+    private CompletableFuture<JsonObject> enqueueCapture(
+            ClientThreadExecutor executor,
+            ScreenshotOptions options,
+            @Nullable ScreenService screenService,
+            long timeoutMs
+    ) {
+        ScreenshotOptions effectiveOptions = options != null ? options : ScreenshotOptions.defaults();
         long effectiveTimeout = timeoutMs > 0 ? timeoutMs : 15000L;
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
-        CaptureRequest req = new CaptureRequest(future, includeOverlay);
+        CaptureRequest req = new CaptureRequest(future, effectiveOptions, screenService);
         PENDING.addLast(req);
 
         ScheduledFuture<?> timeoutTask = executor.scheduler().schedule(() -> {
@@ -74,7 +97,7 @@ public final class ScreenshotService {
      */
     public static boolean consumeSuppressOverlayForFrame() {
         CaptureRequest head = PENDING.peekFirst();
-        boolean suppress = head != null && !head.includeOverlay();
+        boolean suppress = head != null && !head.options().includeOverlay();
         suppressedForCurrentFrame = suppress;
         return suppress;
     }
@@ -95,7 +118,7 @@ public final class ScreenshotService {
         if (head == null) {
             return;
         }
-        if (!head.includeOverlay() && !frameWasSuppressed) {
+        if (!head.options().includeOverlay() && !frameWasSuppressed) {
             // Request arrived mid-frame after Gui#extractRenderState already ran; wait for next clean frame.
             return;
         }
@@ -134,15 +157,23 @@ public final class ScreenshotService {
             viewportMeta.addProperty("noHostMouseGrabActive", BeaconRuntime.shouldSuppressHostMouseGrab());
             viewportMeta.addProperty("runInBackgroundActive", BeaconRuntime.shouldRunInBackground());
 
+            JsonObject screenSnapshot = req.screenService() != null
+                    ? req.screenService().inspect(client)
+                    : null;
+
             Screenshot.takeScreenshot(target, image -> handleCapturedImage(
                     req.future(),
                     image,
+                    req.options(),
                     guiScaledWidth,
                     guiScaledHeight,
                     guiScale,
                     screenClass,
-                    viewportMeta
+                    viewportMeta,
+                    screenSnapshot
             ));
+        } catch (RpcException re) {
+            req.future().completeExceptionally(re);
         } catch (Throwable t) {
             req.future().completeExceptionally(new RpcException(
                     RpcErrorCode.EXECUTION_ERROR,
@@ -155,11 +186,13 @@ public final class ScreenshotService {
     private static void handleCapturedImage(
             CompletableFuture<JsonObject> future,
             NativeImage image,
+            ScreenshotOptions options,
             int guiScaledWidth,
             int guiScaledHeight,
             int guiScale,
             String screenClass,
-            JsonObject viewportMeta
+            JsonObject viewportMeta,
+            @Nullable JsonObject screenSnapshot
     ) {
         if (image == null) {
             future.completeExceptionally(new RpcException(
@@ -170,30 +203,72 @@ public final class ScreenshotService {
         }
         Path tempFile = null;
         try (image) {
-            int width = image.getWidth();
-            int height = image.getHeight();
+            ScreenshotOptions.ResolvedTransform transform = options.resolveTransform(
+                    image.getWidth(),
+                    image.getHeight(),
+                    guiScaledWidth,
+                    guiScaledHeight
+            );
             tempFile = Files.createTempFile("beacon-screenshot-", ".png");
-            image.writeToFile(tempFile);
+            if (transform.requiresPixelCopyOrResize()) {
+                try (NativeImage processed = new NativeImage(
+                        image.format(),
+                        transform.outWidth(),
+                        transform.outHeight(),
+                        false
+                )) {
+                    if (transform.scaled()) {
+                        image.resizeSubRectTo(
+                                transform.cropX(),
+                                transform.cropY(),
+                                transform.cropWidth(),
+                                transform.cropHeight(),
+                                processed
+                        );
+                    } else {
+                        image.copyRect(
+                                processed,
+                                transform.cropX(),
+                                transform.cropY(),
+                                0,
+                                0,
+                                transform.cropWidth(),
+                                transform.cropHeight(),
+                                false,
+                                false
+                        );
+                    }
+                    processed.writeToFile(tempFile);
+                }
+            } else {
+                image.writeToFile(tempFile);
+            }
             byte[] pngBytes = Files.readAllBytes(tempFile);
             String base64 = Base64.getEncoder().encodeToString(pngBytes);
 
-            JsonObject result = new JsonObject();
-            result.addProperty("imageBase64", base64);
-            result.addProperty("mimeType", "image/png");
-            result.addProperty("width", width);
-            result.addProperty("height", height);
-            result.addProperty("guiScaledWidth", guiScaledWidth);
-            result.addProperty("guiScaledHeight", guiScaledHeight);
-            result.addProperty("guiScale", guiScale);
+            JsonObject screenshotResult = new JsonObject();
+            screenshotResult.addProperty("imageBase64", base64);
+            screenshotResult.addProperty("mimeType", "image/png");
+            transform.applyMetadata(screenshotResult);
+            screenshotResult.addProperty("guiScaledWidth", guiScaledWidth);
+            screenshotResult.addProperty("guiScaledHeight", guiScaledHeight);
+            screenshotResult.addProperty("guiScale", guiScale);
             if (screenClass != null) {
-                result.addProperty("screenClass", screenClass);
+                screenshotResult.addProperty("screenClass", screenClass);
             } else {
-                result.add("screenClass", JsonNull.INSTANCE);
+                screenshotResult.add("screenClass", JsonNull.INSTANCE);
             }
             if (viewportMeta != null) {
-                result.add("viewport", viewportMeta);
+                screenshotResult.add("viewport", viewportMeta);
             }
-            future.complete(result);
+            if (screenSnapshot != null) {
+                screenSnapshot.add("screenshot", screenshotResult);
+                future.complete(screenSnapshot);
+            } else {
+                future.complete(screenshotResult);
+            }
+        } catch (RpcException re) {
+            future.completeExceptionally(re);
         } catch (Throwable t) {
             future.completeExceptionally(new RpcException(
                     RpcErrorCode.EXECUTION_ERROR,
