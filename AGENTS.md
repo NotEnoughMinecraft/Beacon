@@ -10,6 +10,6 @@ Beacon 是面向 Minecraft `26.1`–`26.4`（Fabric）的多版本客户端 Mod 
   - `mcp-bridge/` 改动：`cd mcp-bridge && npm test`
   - 需要无头实机校验时：`xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_4:runAutoTestClient --no-daemon`（任务已内置静音环境变量）
 - **通过 MCP 操作游戏时**：遵守 R5 安全机制——遇到 `AI_CONTROL_ABORTED` 立即停止所有写操作（只读工具仍可用），禁止尝试绕过暂停锁（仅限玩家手动执行 `/beacon unlock` 解锁）；结束操控后主动释放控制权。
-- **维护文档与技能时**：保持人类可读；引用源码使用带后缀的 `文件名#行号`（含 `.java`、`.mjs` 等）；`.agents/skills/` 下不写具体示例，只写必要的检查项与约束。
+- **维护文档与技能时**：保持人类可读；引用源码使用带后缀的 `文件名#行号`（含 `.java`、`.mjs` 等）；`.agents/skills/` 下统一使用英文、自包含（禁止引用上层目录）、在入口声明源代码仓库地址，且不写具体示例。
 
-按需查阅：[README.md](README.md)、[快速开始](docs/quickstart.md)、[架构概览](docs/architecture.md)、[工具与资源参考](docs/tools.md)、[PTC 与表达式系统](docs/ptc-and-expressions.md)、以及 `.agents/skills/`。
+按需查阅：[README.md](README.md)、[快速开始](docs/quickstart.md)、[架构概览](docs/architecture.md)、[工具与资源参考](docs/tools.md)、[PTC 与表达式系统](.agents/skills/beacon/references/ptc-and-expressions.md)、以及 `.agents/skills/`。

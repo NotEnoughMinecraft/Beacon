@@ -1,20 +1,22 @@
-# Beacon 仓库开发与变更检查
+# Beacon Repository Development & Change Checks
 
-由 Agent 自行决定实现方式与验证命令顺序；修改与提交前需完成以下检查。
+> Source markers (`FileName.ext#line`) and repository-relative paths below refer to the Beacon repository (`https://github.com/NotEnoughMinecraft/Beacon`) or the user's local checkout.
 
-## 改动范围与多版本检查
+The agent decides the implementation approach and validation command order; complete the checks below before modifying or committing.
 
-- 先确认改动归属：共用核心（`src/main/`）、版本组兼容层（`src/compat/`）、单版本实现（`versions/26.1`–`26.4/`）或 Node MCP Bridge（`mcp-bridge/`）。
-- 涉及输入后端、GUI 提取、容器屏幕、`KeyEvent` 或命令补全时，同步检查 `input-glfw` / `input-sdl3`、`gui-26_1` / `gui-26_2plus`、`container-legacy` / `container-26_4` 与全部四个 `PlatformCompat` 实现是否编译且行为一致。
+## Scope & Multi-Version Checks
 
-## 安全与配置不变量
+- Confirm change ownership first: shared core (`src/main/`), version-group compatibility layers (`src/compat/`), per-version implementations (`versions/26.1`–`26.4/`), or the Node.js MCP Bridge (`mcp-bridge/`).
+- For changes involving input backends, GUI extraction, container screens, `KeyEvent`, or command completion, verify compilation and consistent behavior across `input-glfw` / `input-sdl3`, `gui-26_1` / `gui-26_2plus`, `container-legacy` / `container-26_4`, and all four `PlatformCompat` implementations.
 
-- 禁止破坏 R5 安全约束：不得新增任何能通过 MCP、RPC 或快捷键自动解除 `ABORTED` 状态的接口；解锁必须保留为玩家本地手动执行 `/beacon unlock`（`SafetyController.java#329`）。
-- 不得让客户端 Mod 读取 `-Dbeacon.*` JVM 属性或环境变量；所有客户端配置均通过 `config/beacon.json` 与配置界面管理，改动配置项时同步更新默认值、边界校验与中英文语言文件。
-- 变更 MCP 工具或 RPC 方法时，同步核对工具 schema、控制模式（`READ_ONLY` / `MUTATING`）、PTC 白名单与门面、资源定义以及 `docs/tools.md`。
+## Safety & Configuration Invariants
 
-## 验证与文档检查
+- Do not weaken R5 safety guarantees: never add any MCP, RPC, or hotkey interface that automatically clears the `ABORTED` state; unlocking must remain restricted to the player manually running `/beacon unlock` (`SafetyController.java#329`).
+- Do not make the client mod read `-Dbeacon.*` JVM properties or environment variables; manage all client configuration through `config/beacon.json` and the in-game config screen, updating defaults, bounds validation, and both English and Chinese localization files when changing options.
+- When adding or modifying MCP tools or RPC methods, keep tool schemas, control modes (`READ_ONLY` / `MUTATING`), PTC allowlists and facade methods, resource definitions, `references/ptc-and-expressions.md`, and `docs/tools.md` in sync.
 
-- Java 改动需覆盖受影响子项目的单元测试；`mcp-bridge/` 改动需覆盖 stdio E2E 测试。
-- 需要无头实机验证时，确保启用静音环境变量（`ALSOFT_DRIVERS=null`、`SDL_AUDIO_DRIVER=dummy`）并核对自动验证报告，确认未残留临时改动。
-- 文档与技能需保持人类可读且不写死本机绝对路径；引用源码统一使用带文件后缀的 `文件名#行号`（含 `.java`、`.mjs` 等）；技能内不得包含具体示例。
+## Validation & Documentation Checks
+
+- Java changes must cover unit tests in affected subprojects; `mcp-bridge/` changes must cover stdio E2E tests.
+- When headless live verification is needed, enable the silent audio environment variables (`ALSOFT_DRIVERS=null`, `SDL_AUDIO_DRIVER=dummy`), inspect the auto-test report, and confirm no temporary changes remain.
+- Keep documentation and skills human-readable without hardcoded local absolute paths; reference source code using `FileName.ext#line` (including `.java`, `.mjs`, etc.). Keep skill files in English, self-contained with no parent-directory references, backed by an upfront repository source declaration, and free of concrete examples.

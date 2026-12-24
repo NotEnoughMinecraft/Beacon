@@ -7,31 +7,34 @@ description: >-
 
 # Beacon
 
-由 Agent 自行决定采用哪些工具与编排方式。操控真实 Minecraft 客户端时只需遵守下方基础约束；其余场景按需读取对应文件，**不要预先全量加载无关文件**。
+The agent decides which tools and orchestration patterns to use. Follow the baseline constraints below when controlling a live Minecraft client; read the reference files on demand and **do not preload unrelated files**.
 
-## 启动前检查
+## Source Code & Documentation
 
-- 确认 Mod IPC 可达、目标 Minecraft 版本与当前运行状态（在世界内还是菜单界面）。
-- 确认当前 R5 安全状态：若处于暂停锁定（`ABORTED`），不得执行任何写操作，也不要尝试寻找解锁手段；只读检查仍可继续，须提示玩家手动执行 `/beacon unlock`。
-- 根据任务是否需要视觉确认、后台运行或避免抢占玩家鼠标，核对运行控制状态与视口模式；不要假定窗口处于聚焦或非最小化状态。
-- 依赖第三方模组或软依赖能力前，先检查已加载模组与对应软依赖是否可用。
+- **Repository**: `https://github.com/NotEnoughMinecraft/Beacon` (or the user's local Beacon checkout/workspace, if present).
+- Inline source markers used across this skill and its `references/` files (formatted as `FileName.ext#line`, such as `SafetyController.java#329` or `ptc-runtime.mjs#527`) refer to files in that repository rather than files bundled inside this skill directory.
+- Full human-readable documentation (`README.md`, `docs/quickstart.md`, `docs/architecture.md`, and `docs/tools.md`) also resides in that repository or local checkout. This skill is self-contained and does not link to parent directories.
 
-## 执行与收尾约束
+## Pre-Start Checks
 
-- 需要同时依据多项易变状态作判断时，尽量保持观测同帧一致，避免跨多次请求拼接。
-- 操控结束后及时释放持续按下的虚拟键鼠输入；不再继续操控时，主动结束控制会话或释放控制权，让玩家立即恢复本地操作。
-- 过程中随时响应 `AI_CONTROL_ABORTED`：一旦收到即刻停止后续写操作，不重试、不绕过。
-- 多步操作后通过世界状态、玩家状态或必要的视觉画面核验结果，而非默认指令或点击一定生效。
+- Confirm that the Mod IPC endpoint is reachable, and verify the target Minecraft version and current runtime state (in-world vs. menu screen).
+- Check the current R5 safety state: if paused/locked (`ABORTED`), do not execute any mutating operation and do not look for ways to unlock it; read-only inspection remains available, and you must ask the player to run `/beacon unlock` manually.
+- Verify runtime control state and viewport mode based on whether the task needs visual confirmation, background execution, or avoiding host mouse grabs; do not assume the window is focused or unminimized.
+- Before relying on third-party mods or optional soft dependencies, check the loaded mod list and soft-dependency availability.
 
-## 按需读取
+## Execution & Teardown Constraints
 
-| 任务场景 | 读取文件 |
+- When a decision depends on multiple volatile state fields, keep observations consistent within a single tick rather than stitching together separate requests.
+- Release any held synthetic keyboard or mouse inputs promptly after control finishes; when done controlling the client, end the control session or release control so the player immediately regains local input.
+- Respond to `AI_CONTROL_ABORTED` at all times: stop all subsequent mutating operations immediately, without retrying or attempting to bypass the lock.
+- After multi-step actions, verify outcomes against world state, player state, or screenshots when needed, instead of assuming commands or clicks succeeded.
+
+## On-Demand References
+
+| Scenario | Reference |
 |---|---|
-| 执行斜杠命令、查询补全或注册表、建造与批量改地形 | [commands-and-building.md](./references/commands-and-building.md) |
-| 操作界面、控件、容器槽位、虚拟视口、合成输入、按键绑定或截图 | [ui-and-viewport.md](./references/ui-and-viewport.md) |
-| 诊断故障、读取日志/聊天/抓包/事件/Mixin/JVM、字节码与选项调整 | [debugging.md](./references/debugging.md) |
-| 修改、扩展、测试或维护 Beacon 仓库代码与文档 | [repository-dev.md](./references/repository-dev.md) |
-| 查询 MCP 工具清单、参数边界、资源 URI 或错误码 | [tools.md](../../../docs/tools.md) |
-| 编写 `beacon_wait_until` 表达式或 `beacon_eval` / `beacon_run` 沙盒脚本 | [ptc-and-expressions.md](../../../docs/ptc-and-expressions.md) |
-| 查阅支持版本、接入参数、`config/beacon.json`、安全机制或 `-javaagent` | [quickstart.md](../../../docs/quickstart.md) |
-| 查阅目录分层、IPC/线程模型与多版本兼容架构 | [architecture.md](../../../docs/architecture.md) |
+| Running slash commands, querying completions or registries, building, and bulk terrain edits | [commands-and-building.md](./references/commands-and-building.md) |
+| Interacting with screens, widgets, container slots, virtual viewports, synthetic input, keybindings, or screenshots | [ui-and-viewport.md](./references/ui-and-viewport.md) |
+| Diagnosing issues, reading logs/chat/packets/events/Mixins/JVM, bytecode export or patching, and option changes | [debugging.md](./references/debugging.md) |
+| Using `beacon_observe`, `beacon_wait_until` expressions, or `beacon_eval` / `beacon_run` sandbox scripts | [ptc-and-expressions.md](./references/ptc-and-expressions.md) |
+| Modifying, extending, testing, or maintaining the Beacon repository code and documentation | [repository-dev.md](./references/repository-dev.md) |

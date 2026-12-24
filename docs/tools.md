@@ -68,7 +68,7 @@
 
 ## 观察、等待与 PTC 编排
 
-详见 [PTC 与表达式系统指南](ptc-and-expressions.md)：
+详见 [PTC 与表达式系统指南](../.agents/skills/beacon/references/ptc-and-expressions.md)：
 
 | 工具 | 模式 | 说明 |
 |---|---|---|

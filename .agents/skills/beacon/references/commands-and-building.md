@@ -1,16 +1,16 @@
-# 命令执行与建造前检查
+# Commands & Building Pre-Checks
 
-由 Agent 自行决定使用哪些工具执行查询、命令或建造；动手前需完成以下检查。
+The agent decides which tools to use for queries, commands, or building; complete the checks below before acting.
 
-## 执行命令前检查
+## Before Running Commands
 
-- 确认客户端当前已进入世界或已连接服务器，并核对玩家权限、游戏模式与所在维度。
-- 执行任何命令前，先查询该命令的**建议补全与参数用法**，避免凭记忆猜测参数顺序、命名空间 ID 或不同 Minecraft 版本与模组引入的语法差异。
-- 需要区分客户端命令与服务端命令时，留意补全来源；查询补全时不要干扰玩家当前正在打开的聊天输入框。
-- 若涉及物品、方块、实体、生物群系、附魔或状态效果 ID，存在不确定性时先查注册表确认准确标识。
+- Confirm the client is currently in a world or connected to a server, and check player permissions, game mode, and current dimension.
+- Before executing any command, query its **suggested completions and argument usage** first instead of guessing argument order, namespaced IDs, or syntax differences across Minecraft versions and mods.
+- When distinguishing client commands from server commands, pay attention to the completion source; do not interfere with a chat input box the player currently has open when querying completions.
+- When referencing uncertain item, block, entity, biome, enchantment, or status effect IDs, query the registry first to confirm the exact identifier.
 
-## 建造与批量改动前检查
+## Before Building & Bulk Edits
 
-- 造建筑或进行大范围地形修改前，先检查已加载模组中**是否安装了 WorldEdit** 等建造辅助模组，再决定选用模组命令、原版命令还是逐块操作。
-- 批量放置或清除前，先确认玩家位置、朝向、目标坐标边界、相关区块是否已加载以及原有方块情况，防止误覆盖已有结构或对未加载区块操作。
-- 命令与方块更新可能异步生效；执行后检查聊天反馈或目标区域实际方块状态以确认结果符合预期，再进入下一步建造。
+- Before constructing buildings or making large terrain edits, check the loaded mod list for **WorldEdit** or similar building helpers, then decide whether to use mod commands, vanilla commands, or block-by-block actions.
+- Before bulk placement or clearing, verify player position, facing direction, target coordinate bounds, whether relevant chunks are loaded, and existing blocks in the area to avoid overwriting existing structures or operating on unloaded chunks.
+- Commands and block updates may apply asynchronously; inspect chat feedback or actual block state in the target area after execution to confirm the result before moving to the next step.

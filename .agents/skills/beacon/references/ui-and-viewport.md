@@ -1,20 +1,20 @@
-# 界面、输入与视口操作前检查
+# UI, Input & Viewport Pre-Checks
 
-由 Agent 自行决定使用哪些界面、输入、视口或截图工具；操作前需完成以下检查。
+The agent decides which UI, input, viewport, or screenshot tools to use; complete the checks below before acting.
 
-## 界面与坐标检查
+## Screen & Coordinate Checks
 
-- 操作控件或槽位前，先确认当前存在活动的 `Screen`，并检查目标控件是否可见、未被禁用或遮挡，以及嵌套容器层级关系。
-- 区分 **GUI 缩放坐标** 与 **帧缓冲像素坐标**；点击、拖拽或裁剪截图前先核对当前视口宽高与 `guiScale`，不要混用坐标系。
-- 调整视口时明确是否使用虚拟视口（默认不影响宿主物理窗口），完成任务或回归测试后按需恢复默认视口。
+- Before interacting with a widget or slot, verify that an active `Screen` exists, check that the target widget is visible, enabled, and unobstructed, and account for nested container hierarchies.
+- Distinguish **GUI scaled coordinates** from **framebuffer pixel coordinates**; check current viewport dimensions and `guiScale` before clicking, dragging, or cropping screenshots so coordinate systems are never mixed.
+- When adjusting the viewport, be explicit about whether you are using the virtual viewport (which leaves the host physical window unchanged by default), and restore defaults after completing the task or regression test when appropriate.
 
-## 输入与按键检查
+## Input & Keybinding Checks
 
-- 涉及键码或鼠标按钮时，注意当前 Minecraft 版本的原生输入后端差异（26.1–26.2 为 GLFW，26.3–26.4 为 SDL3）。
-- 发送按键、长按、拖拽或组合键前留意修饰键状态；操作完毕或异常中断后确保释放所有 AI 持有的虚拟键鼠输入，避免按键卡死。
-- `key.beacon.abort_ai`（默认 `F8`）受保护，禁止试图修改、重绑或触发。
+- Account for native input backend differences across Minecraft versions when working with key codes or mouse buttons (GLFW on `26.1`–`26.2`, SDL3 on `26.3`–`26.4`).
+- Check modifier key state before sending key presses, holds, drags, or chords; after finishing or aborting, ensure all AI-held synthetic keyboard and mouse inputs are released so keys do not get stuck.
+- `key.beacon.abort_ai` (default `F8`) is protected; never attempt to modify, rebind, or trigger it.
 
-## 截图检查
+## Screenshot Checks
 
-- 默认不叠加安全控制遮罩以获得纯净画面；仅在专门验证遮罩样式或调试提示时开启。
-- 大分辨率或只需核对局部界面时，优先限定区域并适当缩放，避免无谓消耗上下文与带宽；若同时调整了隐藏 HUD 等选项，任务结束后恢复原状。
+- Omit the safety control overlay by default to capture clean imagery; enable it only when explicitly verifying overlay rendering or debug indicators.
+- For high resolutions or localized UI checks, constrain the crop region and downscale appropriately to avoid wasting context and bandwidth; if you temporarily change options such as hiding the HUD, restore them afterward.

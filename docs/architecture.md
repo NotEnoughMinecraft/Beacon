@@ -11,8 +11,8 @@ Beacon 由 **Java 25 多版本 Fabric 客户端 Mod** 和 **零外部依赖 Node
 | `versions/26.1`–`26.4/` | 各子版本 `PlatformCompat` 实现与独立 Gradle 子项目（`:mc26_1`–`:mc26_4`） |
 | `mcp-bridge/src/` | 零依赖 Node.js (`>=22`) MCP stdio 服务器：`index.mjs`、`ipc-client.mjs`、`mcp-server.mjs`、`tools.mjs`、`resources.mjs`、`ptc-runtime.mjs` |
 | `src/test/` & `mcp-bridge/test/` | Java JUnit 5 单元/实机桥接 E2E 测试与 Node stdio E2E 测试 |
-| `docs/` | [快速开始](quickstart.md)、架构、[工具参考](tools.md)与[PTC/表达式指南](ptc-and-expressions.md) |
-| `.agents/skills/` | 面向 Agent 的场景检查清单（不含具体示例） |
+| `docs/` | [快速开始](quickstart.md)、架构与[工具参考](tools.md) |
+| `.agents/skills/` | 英文自包含 Agent 技能、场景检查清单与 [PTC/表达式指南](../.agents/skills/beacon/references/ptc-and-expressions.md)（不含具体示例） |
 
 ## 通信与线程模型
 
@@ -66,4 +66,4 @@ stateDiagram-v2
 - **虚拟视口（`ViewportController.java#15`）**：允许独立于物理窗口尺寸设置渲染分辨率（`320..3840` × `240..2160`）与 `guiScale` 覆盖，在最小化或超过 Xvfb 分辨率时仍可按目标尺寸渲染与截图。
 - **隔离命令补全（`CommandCompletionService.java#130`、`MixinClientPacketListener.java#24`）**：使用独立请求 ID 段与 `ThreadLocal` 拦截会话，向服务端发起 `ASK_SERVER` 或直连补全请求时不会污染玩家打开的聊天框建议。
 - **软依赖集成**：`AccountSwitch` 与 `ViaFabricPlus` 通过反射适配器按需加载，缺失时对应工具返回 `MOD_NOT_AVAILABLE`。
-- **PTC 与表达式系统**：详见 [docs/ptc-and-expressions.md](ptc-and-expressions.md)。
+- **PTC 与表达式系统**：详见 [.agents/skills/beacon/references/ptc-and-expressions.md](../.agents/skills/beacon/references/ptc-and-expressions.md)。
