@@ -1,48 +1,69 @@
 # Beacon 架构概览
 
-Beacon 是面向 Minecraft `26.1`–`26.4`（Fabric）的多版本一体化 MCP 桥接与调试/自动化系统，由 **Java 25 客户端 Mod** 和 **零外部依赖 Node.js MCP Bridge** 两部分组成。
+Beacon 由 **Java 25 多版本 Fabric 客户端 Mod** 和 **零外部依赖 Node.js MCP Bridge** 组成，通过本地 HTTP/1.1 IPC 协议与运行发现文件解耦进程生命周期。
 
-## 目录结构
+## 目录分层
 
 | 路径 | 职责 |
 |---|---|
-| `src/main/java/dev/akkariin/beacon/` | 四版本共用的核心逻辑：IPC 服务器、R5 安全状态机、R1–R5 服务、表达式/快照/等待原语、虚拟视口与虚拟输入隔离、配置 UI |
-| `src/compat/` | 按版本组拆分的薄兼容层（`input-glfw` / `input-sdl3`、`gui-26_1` / `gui-26_2plus`、`container-legacy` / `container-26_4`） |
+| `src/main/java/dev/akkariin/beacon/` | 四版本共用核心：IPC、R5 安全状态机、R1–R5 服务、观察/等待/表达式原语、虚拟视口与输入隔离、配置 UI、Java Agent |
+| `src/compat/` | 按版本组复用的薄兼容层（`input-glfw` / `input-sdl3`、`gui-26_1` / `gui-26_2plus`、`container-legacy` / `container-26_4`） |
 | `versions/26.1`–`26.4/` | 各子版本 `PlatformCompat` 实现与独立 Gradle 子项目（`:mc26_1`–`:mc26_4`） |
-| `mcp-bridge/src/` | 零依赖 Node.js (`>=22`) MCP stdio 服务器，含 `ipc-client.mjs`、`tools.mjs`、`resources.mjs`、`ptc-runtime.mjs` |
-| `src/test/` & `mcp-bridge/test/` | Java JUnit 5 单元测试/实机桥接 E2E 与 Node E2E 测试 |
-| `docs/` | 架构与专题使用文档（见 [PTC 与表达式系统指南](./ptc-and-expressions.md)） |
+| `mcp-bridge/src/` | 零依赖 Node.js (`>=22`) MCP stdio 服务器：`index.mjs`、`ipc-client.mjs`、`mcp-server.mjs`、`tools.mjs`、`resources.mjs`、`ptc-runtime.mjs` |
+| `src/test/` & `mcp-bridge/test/` | Java JUnit 5 单元/实机桥接 E2E 测试与 Node stdio E2E 测试 |
+| `docs/` | [快速开始](quickstart.md)、架构、[工具参考](tools.md)与[PTC/表达式指南](ptc-and-expressions.md) |
+| `.agents/skills/` | 面向 Agent 的场景检查清单（不含具体示例） |
 
 ## 通信与线程模型
 
-1. **嵌入 HTTP/1.1 IPC（`IpcServer`）**：默认监听 `127.0.0.1:25580`，基于 Java 25 virtual threads；启动后将端口、Bearer Token（可选随机生成）等写入 `<gameDir>/config/beacon-runtime.json`，供 `mcp-bridge` 自动发现与重启恢复。
-2. **线程编组（`ClientThreadExecutor`）**：RPC 调用不阻塞客户端主线程，耗时交互（按键保持、拖拽、聊天反馈采集、`wait_until`）通过调度器或 `ClientTickEvents.END_CLIENT_TICK` 异步推进。
-3. **分发与鉴权（`RpcDispatcher`）**：常量时间 Bearer Token 校验，按 `ControlMode.READ_ONLY` / `ControlMode.MUTATING` 统一接入 `SafetyController`。
+```mermaid
+flowchart LR
+  Agent["AI / MCP Client"] <-->|"stdio JSON-RPC"| Bridge["mcp-bridge (Node >=22)"]
+  Bridge <-->|"HTTP/1.1 GET /health & POST /rpc"| IPC["IpcServer (Virtual Threads)"]
+  IPC -->|"常量时间 Bearer 校验"| Disp["RpcDispatcher"]
+  Disp -->|"READ_ONLY / MUTATING"| Safety["SafetyController"]
+  Disp -->|"非阻塞投递"| Exec["ClientThreadExecutor"]
+  Exec -->|"Minecraft 主线程 / Tick"| Game["Minecraft Client"]
+```
 
-## R5 安全状态机
+1. **自动发现（`RuntimeDiscoveryFile.java#37`）**：Mod 启动后将 `pid`、`host`、`port`、`token`、`authEnabled`、`modVersion`、`minecraftVersion` 写入 `<gameDir>/config/beacon-runtime.json`，停止时清理。`IpcClient`（`ipc-client.mjs#84`、`ipc-client.mjs#212`）在未显式固定 `--url` 时会按需重载该文件，支持 Minecraft 重启与热改端口后自动恢复。
+2. **嵌入 HTTP/1.1 IPC（`IpcServer.java#32`）**：默认监听 `127.0.0.1:25580`，使用 Java 25 virtual threads；`/rpc` 强制常量时间 Bearer Token 校验（`IpcServer.java#254`），`GET /health` 返回运行态与安全快照（`IpcServer.java#176`）。
+3. **非阻塞线程编组（`ClientThreadExecutor.java#70`）**：渲染与交互逻辑投递至 Minecraft 客户端线程；按键保持、拖拽、聊天反馈采集、`beacon/wait_until` 等耗时操作通过守护调度器（`ClientThreadExecutor.java#125`）或 `ClientTickEvents.END_CLIENT_TICK`（`BeaconClient.java#131`）异步完成，不阻塞客户端主线程。
+4. **统一分发与错误码（`RpcDispatcher.java#80`、`RpcDispatcher.java#140`）**：按 `ControlMode.READ_ONLY` / `ControlMode.MUTATING` 统一接入 `SafetyController`，并将领域异常与超时归一化为 `RpcErrorCode`（14 个标准错误码）。
+
+## 多版本兼容设计（`BeaconCompat`）
+
+`BeaconCompat.java#37` 集中封装了 26.1–26.4 之间的编译期差异，由四个子项目的 `PlatformCompat` 实现，共享源码通过 `version-project.gradle#27` 按维度组合：
+
+| 兼容维度 | 分组目录 | 对应版本 | 主要差异 |
+|---|---|---|---|
+| 输入后端 | `input-glfw` | `26.1`, `26.2` | GLFW 键码、鼠标按钮 `0/1/2`、26.1–26.2 `KeyEvent` 与原生光标 API |
+| 输入后端 | `input-sdl3` | `26.3`, `26.4` | SDL3 扫描码、鼠标按钮 `1/3/2`、3/4 参 `KeyEvent` 与 SDL3 光标/输入 API |
+| GUI 渲染 | `gui-26_1` | `26.1` | pre-26.2 `Gui` / 渲染提取入口 |
+| GUI 渲染 | `gui-26_2plus` | `26.2`–`26.4` | 26.2+ `Gui#extractRenderState` 等新接口 |
+| 容器屏幕 | `container-legacy` | `26.1`–`26.3` | 传统 `Slot` 容器接口 |
+| 容器屏幕 | `container-26_4` | `26.4` | `SlotWidget` / `SlotGroup` 与新控件层级 |
+
+## R5 安全状态机与输入隔离
 
 ```mermaid
 stateDiagram-v2
   [*] --> IDLE
   IDLE --> ACTIVE_CONTROL: MUTATING RPC 或 session begin
-  ACTIVE_CONTROL --> IDLE: 租约过期 / session end
+  ACTIVE_CONTROL --> IDLE: 租约到期 / session end 或 release
   ACTIVE_CONTROL --> ABORTED: F8 或 /beacon abort
   IDLE --> ABORTED: F8 或 /beacon abort
-  ABORTED --> IDLE: 仅玩家本地 /beacon unlock
+  ABORTED --> IDLE: 仅玩家手动 /beacon unlock
 ```
 
-- 任何 `MUTATING` 调用会激活滚动控制租约（默认 `15000` ms，可在 `config/beacon.json` 调整），期间开启防干扰红框遮罩并隔离本地键鼠干扰。
-- 一旦进入 `ABORTED`，所有 `MUTATING` RPC 返回 `AI_CONTROL_ABORTED`；**不存在任何 MCP 解锁接口**，`READ_ONLY` 观测/表达式工具（包括 `beacon_eval`、`beacon_observe`、`beacon_wait_until`）保持可用。
+- **滚动租约（`SafetyController.java#164`）**：任意 `MUTATING` RPC（显式 `end` / `release` 除外）会进入 `ACTIVE_CONTROL` 并刷新滚动租约（默认 `15000` ms，上限 `30000` ms），期间可跨多步工具调用维持连贯的防干扰状态。
+- **单向暂停锁（`SafetyController.java#308`、`SafetyController.java#329`）**：玩家按下暂停热键（默认 `F8`，`BeaconKeyMappings.java#18`）或执行 `/beacon abort` 后进入 `ABORTED`，立即取消租约并释放按键。**没有任何 MCP 工具、RPC 方法或快捷键切换能够解除 `ABORTED`**；恢复必须由玩家手动执行 `/beacon unlock`，而 `READ_ONLY` 工具（含 `beacon_observe`、`beacon_wait_until`、`beacon_eval`）保持可用。
+- **可视化叠加层（`SafetyOverlayRenderer.java#107`）**：`ACTIVE_CONTROL` 渲染青紫流光 GPU `PostChain` 边框、原生分辨率 SDF 全息光标与顶部毛玻璃状态卡片（`SafetyOverlayRenderer.java#267`）；`ABORTED` 切换为琥珀色提示（`SafetyOverlayRenderer.java#365`）。着色器不可用时自动退回 2D 边框与光标。`ScreenshotService` 默认在截图中抑制该叠加层（`includeOverlay: false`）。
+- **无抢占鼠标与后台运行（`BeaconRuntime.java#55`、`BeaconRuntime.java#153`）**：控制期间可抑制 OS 光标抓取/瞬移、隔离本地键鼠轮询并保持后台不暂停；控制结束或中止时自动释放虚拟输入，若游戏窗口此时仍聚焦于世界内则恢复宿主相对鼠标锁定（`BeaconRuntime.java#188`）。
 
-## 常用验证命令
+## 相关模块边界
 
-```bash
-# 全版本单元测试
-./gradlew test --no-daemon
-
-# Node MCP Bridge E2E 测试
-cd mcp-bridge && npm test
-
-# 无头单人实机自检（MC 26.4）
-xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_4:runAutoTestClient --no-daemon
-```
+- **虚拟视口（`ViewportController.java#15`）**：允许独立于物理窗口尺寸设置渲染分辨率（`320..3840` × `240..2160`）与 `guiScale` 覆盖，在最小化或超过 Xvfb 分辨率时仍可按目标尺寸渲染与截图。
+- **隔离命令补全（`CommandCompletionService.java#130`、`MixinClientPacketListener.java#24`）**：使用独立请求 ID 段与 `ThreadLocal` 拦截会话，向服务端发起 `ASK_SERVER` 或直连补全请求时不会污染玩家打开的聊天框建议。
+- **软依赖集成**：`AccountSwitch` 与 `ViaFabricPlus` 通过反射适配器按需加载，缺失时对应工具返回 `MOD_NOT_AVAILABLE`。
+- **PTC 与表达式系统**：详见 [docs/ptc-and-expressions.md](ptc-and-expressions.md)。
