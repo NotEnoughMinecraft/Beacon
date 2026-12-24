@@ -124,6 +124,15 @@ public final class PlatformCompat implements BeaconCompat {
     }
 
     @Override
+    public boolean isHostMouseGrabbed(Window window) {
+        if (window == null) {
+            return false;
+        }
+        long handle = window.handle();
+        return handle != 0L && GLFW.glfwGetInputMode(handle, GLFW.GLFW_CURSOR) == GLFW.GLFW_CURSOR_DISABLED;
+    }
+
+    @Override
     public void resizeGameRenderer(Minecraft client, int width, int height) {
         if (client != null && client.gameRenderer != null && width > 0 && height > 0) {
             client.gameRenderer.resize(width, height);

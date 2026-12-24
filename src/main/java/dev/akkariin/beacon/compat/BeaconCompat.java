@@ -104,6 +104,11 @@ public interface BeaconCompat {
      */
     void releaseHostMouseGrab(Window window);
 
+    /**
+     * Returns whether the native OS window currently has mouse grab / relative mouse mode enabled.
+     */
+    boolean isHostMouseGrabbed(Window window);
+
     void resizeGameRenderer(Minecraft client, int width, int height);
 
     int[] queryRealFramebufferSize(Window window);

@@ -108,10 +108,17 @@ public final class BeaconRuntime {
      * Releases any native OS mouse lock/relative mode on the Minecraft window without warping the host cursor.
      */
     public static void ensureHostMouseReleased(Minecraft client) {
+        ensureHostMouseReleased(client, false);
+    }
+
+    private static void ensureHostMouseReleased(Minecraft client, boolean onlyIfSuppressed) {
         if (client == null) {
             return;
         }
         Runnable releaseTask = () -> {
+            if (onlyIfSuppressed && !shouldSuppressHostMouseGrab()) {
+                return;
+            }
             Window window = client.getWindow();
             if (window != null) {
                 BeaconCompat.get().releaseHostMouseGrab(window);
@@ -129,9 +136,13 @@ public final class BeaconRuntime {
     }
 
     public static void markAiActivityAndReleaseHostGrab(Minecraft client) {
+        SafetyController safety = activeSafety();
+        if (safety != null && safety.getState() != SafetyController.State.ACTIVE_CONTROL) {
+            return;
+        }
         virtualInput.recordAiActivity();
         if (shouldSuppressHostMouseGrab()) {
-            ensureHostMouseReleased(client);
+            ensureHostMouseReleased(client, true);
         }
     }
 
@@ -140,33 +151,59 @@ public final class BeaconRuntime {
      * (by explicit release, lease timeout, or player pause/abort).
      */
     public static void onAiControlEnded(Minecraft client, boolean aborted) {
-        boolean hadSuppressedGrab = virtualInput.consumeHostMouseGrabReleasedForAi();
-        virtualInput.clearAiLease();
+        if (aborted || isControlNotActive()) {
+            virtualInput.clearAiLease();
+        }
         if (client == null) {
             virtualInput.clearAll();
             return;
         }
         Runnable restoreTask = () -> {
+            if (!aborted && !isControlNotActive()) {
+                return;
+            }
             InputService.releaseAllVirtualInputs(client);
+            boolean hadSuppressedGrab = virtualInput.consumeHostMouseGrabReleasedForAi();
             virtualInput.clearAll();
             if (aborted) {
                 KeyMapping.releaseAll();
             }
-            if (hadSuppressedGrab && client.mouseHandler instanceof MouseHandlerAccessor acc && acc.beacon$isMouseGrabbed()) {
-                // Clear the unsynced virtual grab so Minecraft's mouseGrabbed matches OS cursor state.
-                acc.beacon$setMouseGrabbed(false);
-                if (client.isWindowActive()
-                        && client.level != null
-                        && BeaconCompat.get().getScreen(client) == null) {
-                    // Window is actively focused in-world: restore native OS relative mouse lock immediately.
-                    client.mouseHandler.grabMouse();
-                }
+            if (shouldSuppressHostMouseGrab()) {
+                return;
             }
+            syncHostMouseGrabAfterAi(client, hadSuppressedGrab);
         };
         if (client.isSameThread()) {
             restoreTask.run();
         } else {
             client.execute(restoreTask);
+        }
+    }
+
+    private static boolean isControlNotActive() {
+        SafetyController safety = activeSafety();
+        return safety == null || safety.getState() != SafetyController.State.ACTIVE_CONTROL;
+    }
+
+    private static void syncHostMouseGrabAfterAi(Minecraft client, boolean hadSuppressedGrab) {
+        if (!(client.mouseHandler instanceof MouseHandlerAccessor acc) || !acc.beacon$isMouseGrabbed()) {
+            return;
+        }
+        Window window = client.getWindow();
+        boolean needsSync = window != null && window.handle() != 0L
+                ? !BeaconCompat.get().isHostMouseGrabbed(window)
+                : hadSuppressedGrab;
+        if (!needsSync) {
+            return;
+        }
+        // Clear the unsynced virtual grab so Minecraft's mouseGrabbed matches OS cursor state.
+        acc.beacon$setMouseGrabbed(false);
+        if (client.isWindowActive()
+                && client.level != null
+                && BeaconCompat.get().getScreen(client) == null
+                && BeaconCompat.get().getOverlay(client) == null) {
+            // Window is actively focused in-world: restore native OS relative mouse lock immediately.
+            client.mouseHandler.grabMouse();
         }
     }
 }

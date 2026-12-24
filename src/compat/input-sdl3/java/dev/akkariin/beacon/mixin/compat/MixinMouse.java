@@ -72,10 +72,17 @@ public class MixinMouse {
         }
         if (action == InputConstants.PRESS
                 && BeaconCompat.get().getScreen(this.minecraft) == null
-                && !BeaconRuntime.shouldSuppressHostMouseGrab()
-                && BeaconRuntime.virtualInput().consumeHostMouseGrabReleasedForAi()) {
-            this.mouseGrabbed = false;
-            BeaconRuntime.virtualInput().setVirtualMouseGrabbed(false);
+                && !BeaconRuntime.shouldSuppressHostMouseGrab()) {
+            boolean consumed = BeaconRuntime.virtualInput().consumeHostMouseGrabReleasedForAi();
+            Window window = this.minecraft.getWindow();
+            boolean desynced = this.mouseGrabbed
+                    && window != null
+                    && window.handle() != 0L
+                    && !BeaconCompat.get().isHostMouseGrabbed(window);
+            if (consumed || desynced) {
+                this.mouseGrabbed = false;
+                BeaconRuntime.virtualInput().setVirtualMouseGrabbed(false);
+            }
         }
     }
 

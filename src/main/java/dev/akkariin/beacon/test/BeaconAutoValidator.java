@@ -13,6 +13,7 @@ import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.ipc.IpcServer;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
+import dev.akkariin.beacon.mixin.render.MouseHandlerAccessor;
 import dev.akkariin.beacon.safety.SafetyController;
 import dev.akkariin.beacon.service.ui.BeaconKeyMappings;
 import dev.akkariin.beacon.service.ui.InputService;
@@ -781,6 +782,67 @@ public final class BeaconAutoValidator {
                     }
                 });
             }
+        });
+
+        runCheck("R5 host mouse grab restore on AI release & click desync recovery", passed, failed, () -> {
+            safety.clearAbort();
+            runOnClientAndWait(client, () -> {
+                if (BeaconCompat.get().getScreen(client) != null) {
+                    BeaconCompat.get().setScreen(client, null);
+                }
+            });
+
+            JsonObject moveRel = new JsonObject();
+            moveRel.addProperty("action", "move_relative");
+            moveRel.addProperty("dx", 8.0);
+            moveRel.addProperty("dy", 0.0);
+            callSuccess(http, baseUrl, token, seq, "beacon/input/mouse", moveRel);
+
+            runOnClientAndWait(client, () -> {
+                MouseHandlerAccessor acc = (MouseHandlerAccessor) client.mouseHandler;
+                assertTrue(acc.beacon$isMouseGrabbed(), "expected virtual mouseGrabbed=true during AI move_relative");
+                assertTrue(!BeaconCompat.get().isHostMouseGrabbed(client.getWindow()),
+                        "expected OS mouse grab suppressed during AI control");
+            });
+
+            JsonObject releaseParams = new JsonObject();
+            releaseParams.addProperty("action", "release");
+            callSuccess(http, baseUrl, token, seq, "beacon/safety/session", releaseParams);
+
+            runOnClientAndWait(client, () -> {
+                MouseHandlerAccessor acc = (MouseHandlerAccessor) client.mouseHandler;
+                boolean active = client.isWindowActive();
+                boolean mcGrabbed = acc.beacon$isMouseGrabbed();
+                boolean osGrabbed = BeaconCompat.get().isHostMouseGrabbed(client.getWindow());
+                LOGGER.info("Post-release mouse state: windowActive={}, mcGrabbed={}, osGrabbed={}",
+                        active, mcGrabbed, osGrabbed);
+                if (active) {
+                    assertTrue(mcGrabbed, "expected mcGrabbed=true after AI release in focused world");
+                    assertTrue(osGrabbed, "expected OS host mouse grab restored after AI release in focused world");
+
+                    // Simulate desync (mcGrabbed=true while OS cursor unlocked and flag already consumed)
+                    BeaconCompat.get().releaseHostMouseGrab(client.getWindow());
+                    assertTrue(!BeaconCompat.get().isHostMouseGrabbed(client.getWindow()),
+                            "expected OS mouse unlocked after simulated desync");
+                    BeaconCompat.get().dispatchMouseButton(
+                            client.mouseHandler,
+                            client.getWindow().handle(),
+                            new MouseButtonInfo(InputService.toNativeMouseButton(0), 0),
+                            InputConstants.PRESS
+                    );
+                    BeaconCompat.get().dispatchMouseButton(
+                            client.mouseHandler,
+                            client.getWindow().handle(),
+                            new MouseButtonInfo(InputService.toNativeMouseButton(0), 0),
+                            InputConstants.RELEASE
+                    );
+                    assertTrue(acc.beacon$isMouseGrabbed(), "expected mcGrabbed=true after human click recovery");
+                    assertTrue(BeaconCompat.get().isHostMouseGrabbed(client.getWindow()),
+                            "expected OS host mouse grab restored after human click recovery");
+                } else {
+                    assertTrue(!mcGrabbed, "expected mcGrabbed=false after AI release while unfocused");
+                }
+            });
         });
 
         return finishReport(passed, failed, feedback);
