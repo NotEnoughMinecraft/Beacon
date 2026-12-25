@@ -97,7 +97,12 @@ export function createToolRegistry(options = {}) {
       throw new IpcRpcError("METHOD_NOT_FOUND", `Unknown MCP tool: ${name}`, { tool: name });
     }
 
-    const args = normalizeArgs(rawArgs);
+    const rawNormalized = normalizeArgs(rawArgs);
+    const args = stripOptionalNulls(
+      tool.inputSchema,
+      rawNormalized,
+      new Set(tool.requiredFields ?? tool.inputSchema?.required ?? [])
+    );
     validateRequiredAndTypes(tool, args);
 
     if (tool.execute) {
@@ -1357,6 +1362,41 @@ function normalizeArgs(rawArgs) {
     throw new IpcRpcError("INVALID_PARAMS", "Tool arguments must be a JSON object");
   }
   return rawArgs;
+}
+
+function schemaAllowsNull(propSchema) {
+  if (!propSchema || propSchema.type === undefined) {
+    return true;
+  }
+  return Array.isArray(propSchema.type)
+    ? propSchema.type.includes("null")
+    : propSchema.type === "null";
+}
+
+function stripOptionalNulls(schema, obj, requiredSet) {
+  if (!schema || typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+    return obj;
+  }
+  const props = schema.properties ?? {};
+  const cleaned = {};
+  for (const [key, value] of Object.entries(obj)) {
+    const propSchema = props[key];
+    if (value === null && propSchema && !requiredSet.has(key) && !schemaAllowsNull(propSchema)) {
+      continue;
+    }
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      propSchema?.type === "object"
+    ) {
+      const nestedRequired = new Set(Array.isArray(propSchema.required) ? propSchema.required : []);
+      cleaned[key] = stripOptionalNulls(propSchema, value, nestedRequired);
+    } else {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned;
 }
 
 function validateRequiredAndTypes(tool, args) {

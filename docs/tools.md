@@ -1,6 +1,6 @@
 # Beacon MCP 工具与资源参考
 
-`mcp-bridge` 共暴露 **43 个 MCP 工具**与 **7 个只读资源**（定义见 `tools.mjs#134` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
+`mcp-bridge` 共暴露 **43 个 MCP 工具**与 **7 个只读资源**（定义见 `tools.mjs#139` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
 
 ## R1 — 观察、查询与基础操控
 
@@ -108,4 +108,4 @@
 | `BRIDGE_MOD_UNREACHABLE` | Bridge 无法连接 Mod IPC 服务 |
 | `BRIDGE_TIMEOUT` | Bridge 到 Mod 的 HTTP 请求超时 |
 
-*注：`ptc-runtime.mjs` 还会产生沙盒专用错误码 `PTC_TIMEOUT`、`PTC_BUDGET_EXCEEDED` 与 `READ_ONLY_VIOLATION`（`ptc-runtime.mjs#688`、`ptc-runtime.mjs#777`、`ptc-runtime.mjs#944`）。*
+*注：`ptc-runtime.mjs` 还会产生沙盒专用错误码 `PTC_TIMEOUT`、`PTC_BUDGET_EXCEEDED` 与 `READ_ONLY_VIOLATION`（`ptc-runtime.mjs#822`、`ptc-runtime.mjs#911`、`ptc-runtime.mjs#1078`）。*

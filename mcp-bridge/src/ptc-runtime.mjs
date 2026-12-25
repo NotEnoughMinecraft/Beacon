@@ -159,19 +159,33 @@ function attachImageById(imageId) {
   });
 }
 
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function invalidParamsError(message) {
+  const err = new Error(message);
+  err.code = "INVALID_PARAMS";
+  return err;
+}
+
+function toFiniteCoord(val) {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
 function normalizeVec(v) {
   if (!v) return null;
   if (Array.isArray(v) && v.length >= 2) {
-    const x = Number(v[0]);
-    const y = v.length >= 3 ? Number(v[1]) : 0;
-    const z = v.length >= 3 ? Number(v[2]) : Number(v[1]);
-    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? { x, y, z } : null;
+    const x = toFiniteCoord(v[0]);
+    const y = v.length >= 3 ? toFiniteCoord(v[1]) : 0;
+    const z = v.length >= 3 ? toFiniteCoord(v[2]) : toFiniteCoord(v[1]);
+    return x !== null && y !== null && z !== null ? { x, y, z } : null;
   }
   if (typeof v === "object") {
-    const x = Number(v.x);
-    const y = v.y === undefined ? 0 : Number(v.y);
-    const z = Number(v.z);
-    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? { x, y, z } : null;
+    const x = toFiniteCoord(v.x);
+    const y = v.y === undefined ? 0 : toFiniteCoord(v.y);
+    const z = toFiniteCoord(v.z);
+    return x !== null && y !== null && z !== null ? { x, y, z } : null;
   }
   return null;
 }
@@ -282,7 +296,12 @@ async function waitFor(fn, opts = {}) {
 
 function buildBeaconApi(mode) {
   const api = {
-    call: (toolName, args = {}) => rpcCall(String(toolName), args),
+    call: (toolName, args = {}) => {
+      if (typeof toolName !== "string" || toolName.length === 0) {
+        return Promise.reject(invalidParamsError("Invalid toolName: expected non-empty string. Usage: beacon.call(toolName, args?)"));
+      }
+      return rpcCall(toolName, args);
+    },
     health: (args = {}) => rpcCall("beacon_health", args),
     player: () => rpcCall("beacon_get_player", {}),
     world: (args = {}) => rpcCall("beacon_get_world", args),
@@ -296,9 +315,12 @@ function buildBeaconApi(mode) {
     observe: (args = {}) => rpcCall("beacon_observe", args),
     waitUntil: (exprOrOpts, opts = {}) => {
       if (typeof exprOrOpts === "string") {
-        return rpcCall("beacon_wait_until", { ...opts, expr: exprOrOpts });
+        return rpcCall("beacon_wait_until", { ...(isPlainObject(opts) ? opts : {}), expr: exprOrOpts });
       }
-      return rpcCall("beacon_wait_until", exprOrOpts || {});
+      if (isPlainObject(exprOrOpts)) {
+        return rpcCall("beacon_wait_until", exprOrOpts);
+      }
+      return Promise.reject(invalidParamsError("Invalid waitUntil argument: expected expr string or options object. Usage: beacon.waitUntil(expr, opts?) or beacon.waitUntil({ expr, ... })"));
     },
     screen: (args = {}) => {
       const { attach, ...rest } = args || {};
@@ -308,10 +330,15 @@ function buildBeaconApi(mode) {
     logs: (args = {}) => rpcCall("beacon_logs_read", args),
     packets: (args = {}) => rpcCall("beacon_packet_capture", args),
     chatRead: (args = {}) => rpcCall("beacon_chat_read", args),
-    commandComplete: (argsOrInput = {}) => rpcCall(
-      "beacon_command_complete",
-      typeof argsOrInput === "string" ? { input: argsOrInput } : (argsOrInput || {})
-    ),
+    commandComplete: (argsOrInput = {}) => {
+      if (typeof argsOrInput === "string") {
+        return rpcCall("beacon_command_complete", { input: argsOrInput });
+      }
+      if (argsOrInput === undefined || argsOrInput === null || isPlainObject(argsOrInput)) {
+        return rpcCall("beacon_command_complete", argsOrInput || {});
+      }
+      return Promise.reject(invalidParamsError("Invalid commandComplete argument: expected input string or options object. Usage: beacon.commandComplete(input) or beacon.commandComplete({ input, ... })"));
+    },
     fabricEvents: (args) => rpcCall("beacon_fabric_events", args),
     mixinAudit: () => rpcCall("beacon_mixin_audit", {}),
     jvmInspect: (args) => rpcCall("beacon_jvm_inspect", args),
@@ -335,76 +362,168 @@ function buildBeaconApi(mode) {
   if (mode === "run") {
     Object.assign(api, {
       playerControl: (args) => rpcCall("beacon_player_control", args),
-      hotbar: (slot) => rpcCall("beacon_player_control", { action: "set_hotbar_slot", slot: Number(slot) }),
+      hotbar: (slot) => {
+        if (typeof slot !== "number" || !Number.isFinite(slot)) {
+          return Promise.reject(invalidParamsError("Invalid hotbar slot: expected integer 0..8. Usage: beacon.hotbar(slot)"));
+        }
+        return rpcCall("beacon_player_control", { action: "set_hotbar_slot", slot });
+      },
       lookAt: (targetOrYaw, pitch) => {
         const v = normalizeVec(targetOrYaw);
         if (v) {
           return rpcCall("beacon_player_control", { action: "look_at", x: v.x, y: v.y, z: v.z });
         }
-        return rpcCall("beacon_player_control", { action: "look_at", yaw: Number(targetOrYaw), pitch: Number(pitch) });
+        if (isPlainObject(targetOrYaw) && (targetOrYaw.yaw !== undefined || targetOrYaw.pitch !== undefined)) {
+          return rpcCall("beacon_player_control", {
+            action: "look_at",
+            ...(targetOrYaw.yaw !== undefined ? { yaw: targetOrYaw.yaw } : {}),
+            ...(targetOrYaw.pitch !== undefined ? { pitch: targetOrYaw.pitch } : {})
+          });
+        }
+        if (typeof targetOrYaw === "number" && Number.isFinite(targetOrYaw) && typeof pitch === "number" && Number.isFinite(pitch)) {
+          return rpcCall("beacon_player_control", { action: "look_at", yaw: targetOrYaw, pitch });
+        }
+        return Promise.reject(invalidParamsError("Invalid lookAt arguments. Usage: beacon.lookAt({ x, y, z }) | beacon.lookAt([x, y, z]) | beacon.lookAt(yaw, pitch)"));
       },
-      attack: (entityId) => rpcCall("beacon_player_control", { action: "attack_entity", entityId: Number(entityId) }),
-      interact: (entityId, hand) => rpcCall("beacon_player_control", {
-        action: "interact_entity",
-        entityId: Number(entityId),
-        ...(hand ? { hand } : {})
-      }),
+      attack: (entityId) => {
+        if (typeof entityId !== "number" || !Number.isFinite(entityId)) {
+          return Promise.reject(invalidParamsError("Invalid attack entityId: expected integer. Usage: beacon.attack(entityId)"));
+        }
+        return rpcCall("beacon_player_control", { action: "attack_entity", entityId });
+      },
+      interact: (entityId, hand) => {
+        if (typeof entityId !== "number" || !Number.isFinite(entityId)) {
+          return Promise.reject(invalidParamsError("Invalid interact entityId: expected integer. Usage: beacon.interact(entityId, hand?)"));
+        }
+        return rpcCall("beacon_player_control", {
+          action: "interact_entity",
+          entityId,
+          ...(hand ? { hand } : {})
+        });
+      },
       swing: (hand) => rpcCall("beacon_player_control", {
         action: "swing_hand",
         ...(hand ? { hand } : {})
       }),
       screenAction: (args) => rpcCall("beacon_screen_action", args),
-      clickWidget: (matchOrIndex) => rpcCall(
-        "beacon_screen_action",
-        typeof matchOrIndex === "number"
-          ? { action: "click_widget", index: matchOrIndex }
-          : { action: "click_widget", textMatch: String(matchOrIndex) }
-      ),
-      setText: (matchOrIndex, text) => rpcCall(
-        "beacon_screen_action",
-        typeof matchOrIndex === "number"
-          ? { action: "set_text", index: matchOrIndex, text: String(text) }
-          : { action: "set_text", textMatch: String(matchOrIndex), text: String(text) }
-      ),
-      focusWidget: (matchOrIndex, focused = true) => rpcCall(
-        "beacon_screen_action",
-        typeof matchOrIndex === "number"
-          ? { action: "focus_widget", index: matchOrIndex, focused: Boolean(focused) }
-          : { action: "focus_widget", textMatch: String(matchOrIndex), focused: Boolean(focused) }
-      ),
-      clickSlot: (slotIndex, opts = {}) => rpcCall("beacon_screen_action", {
-        action: "click_slot",
-        slotIndex: Number(slotIndex),
-        ...opts
-      }),
+      clickWidget: (matchOrIndex) => {
+        if (typeof matchOrIndex === "number" && Number.isFinite(matchOrIndex)) {
+          return rpcCall("beacon_screen_action", { action: "click_widget", index: matchOrIndex });
+        }
+        if (typeof matchOrIndex === "string") {
+          return rpcCall("beacon_screen_action", { action: "click_widget", textMatch: matchOrIndex });
+        }
+        if (isPlainObject(matchOrIndex)) {
+          return rpcCall("beacon_screen_action", { ...matchOrIndex, action: "click_widget" });
+        }
+        return Promise.reject(invalidParamsError("Invalid clickWidget argument: expected index number, textMatch string, or object. Usage: beacon.clickWidget(index | textMatch | { index | textMatch })"));
+      },
+      setText: (matchOrIndex, text) => {
+        if (isPlainObject(matchOrIndex)) {
+          if (typeof matchOrIndex.text !== "string") {
+            return Promise.reject(invalidParamsError("Invalid setText object: 'text' must be a string. Usage: beacon.setText({ index | textMatch, text })"));
+          }
+          return rpcCall("beacon_screen_action", { ...matchOrIndex, action: "set_text" });
+        }
+        if (typeof text !== "string") {
+          return Promise.reject(invalidParamsError("Invalid setText 'text' argument: expected string. Usage: beacon.setText(index | textMatch, text)"));
+        }
+        if (typeof matchOrIndex === "number" && Number.isFinite(matchOrIndex)) {
+          return rpcCall("beacon_screen_action", { action: "set_text", index: matchOrIndex, text });
+        }
+        if (typeof matchOrIndex === "string") {
+          return rpcCall("beacon_screen_action", { action: "set_text", textMatch: matchOrIndex, text });
+        }
+        return Promise.reject(invalidParamsError("Invalid setText target: expected index number, textMatch string, or object. Usage: beacon.setText(index | textMatch, text)"));
+      },
+      focusWidget: (matchOrIndex, focused = true) => {
+        if (isPlainObject(matchOrIndex)) {
+          return rpcCall("beacon_screen_action", { ...matchOrIndex, action: "focus_widget", focused: Boolean(matchOrIndex.focused ?? true) });
+        }
+        const effectiveFocused = focused ?? true;
+        if (typeof matchOrIndex === "number" && Number.isFinite(matchOrIndex)) {
+          return rpcCall("beacon_screen_action", { action: "focus_widget", index: matchOrIndex, focused: Boolean(effectiveFocused) });
+        }
+        if (typeof matchOrIndex === "string") {
+          return rpcCall("beacon_screen_action", { action: "focus_widget", textMatch: matchOrIndex, focused: Boolean(effectiveFocused) });
+        }
+        return Promise.reject(invalidParamsError("Invalid focusWidget target: expected index number, textMatch string, or object. Usage: beacon.focusWidget(index | textMatch, focused?)"));
+      },
+      clickSlot: (slotIndex, opts = {}) => {
+        if (typeof slotIndex !== "number" || !Number.isFinite(slotIndex)) {
+          return Promise.reject(invalidParamsError("Invalid clickSlot slotIndex: expected integer. Usage: beacon.clickSlot(slotIndex, opts?)"));
+        }
+        return rpcCall("beacon_screen_action", {
+          action: "click_slot",
+          slotIndex,
+          ...(isPlainObject(opts) ? opts : {})
+        });
+      },
       closeScreen: () => rpcCall("beacon_screen_action", { action: "close" }),
       mouse: (args) => rpcCall("beacon_input_mouse", args),
       key: (args) => rpcCall("beacon_input_keyboard", args),
       pressKey: (key, holdMs = 0) => rpcCall("beacon_input_keyboard", {
         action: "press",
         key,
-        ...(holdMs > 0 ? { holdMs } : {})
+        ...(typeof holdMs === "number" && holdMs > 0 ? { holdMs } : {})
       }),
       releaseKey: (key) => rpcCall("beacon_input_keyboard", { action: "release", key }),
-      tapKey: (key, holdMs = 40) => rpcCall("beacon_input_keyboard", { action: "tap", key, holdMs }),
-      typeText: (text, submit = false) => rpcCall("beacon_input_keyboard", {
-        action: "type_text",
-        text: String(text),
-        submit: Boolean(submit)
-      }),
+      tapKey: (key, holdMs = 40) => rpcCall("beacon_input_keyboard", { action: "tap", key, holdMs: holdMs ?? 40 }),
+      typeText: (text, submit = false) => {
+        if (isPlainObject(text)) {
+          if (typeof text.text !== "string") {
+            return Promise.reject(invalidParamsError("Invalid typeText object: 'text' must be a string. Usage: beacon.typeText({ text, submit? })"));
+          }
+          return rpcCall("beacon_input_keyboard", { ...text, action: "type_text", submit: Boolean(text.submit ?? false) });
+        }
+        if (typeof text !== "string") {
+          return Promise.reject(invalidParamsError("Invalid typeText 'text' argument: expected string. Usage: beacon.typeText(text, submit?) or beacon.typeText({ text, submit? })"));
+        }
+        return rpcCall("beacon_input_keyboard", {
+          action: "type_text",
+          text,
+          submit: Boolean(submit ?? false)
+        });
+      },
       releaseAll: () => rpcCall("beacon_runtime_control", { action: "release_all" }),
-      viewportSet: (args) => rpcCall("beacon_viewport", { ...args, action: "set" }),
+      viewportSet: (args) => rpcCall("beacon_viewport", { ...(isPlainObject(args) ? args : {}), action: "set" }),
       viewportReset: () => rpcCall("beacon_viewport", { action: "reset" }),
-      runtimeSet: (args) => rpcCall("beacon_runtime_control", { ...args, action: "set" }),
+      runtimeSet: (args) => rpcCall("beacon_runtime_control", { ...(isPlainObject(args) ? args : {}), action: "set" }),
       keybindControl: (args) => rpcCall("beacon_keybinding_control", args),
-      chatSend: (message, waitForFeedbackMs) => rpcCall("beacon_chat_send", {
-        message: String(message),
-        ...(waitForFeedbackMs !== undefined ? { waitForFeedbackMs } : {})
-      }),
+      chatSend: (message, waitForFeedbackMs) => {
+        if (isPlainObject(message)) {
+          if (typeof message.message !== "string") {
+            return Promise.reject(invalidParamsError("Invalid chatSend object: 'message' must be a string. Usage: beacon.chatSend(message, waitForFeedbackMs?) or beacon.chatSend({ message, waitForFeedbackMs? })"));
+          }
+          const params = { ...message };
+          if (params.waitForFeedbackMs === undefined || params.waitForFeedbackMs === null) {
+            delete params.waitForFeedbackMs;
+          }
+          return rpcCall("beacon_chat_send", params);
+        }
+        if (typeof message !== "string") {
+          return Promise.reject(invalidParamsError("Invalid chatSend 'message' argument: expected string. Usage: beacon.chatSend(message, waitForFeedbackMs?) or beacon.chatSend({ message, waitForFeedbackMs? })"));
+        }
+        return rpcCall("beacon_chat_send", {
+          message,
+          ...(waitForFeedbackMs !== undefined && waitForFeedbackMs !== null ? { waitForFeedbackMs } : {})
+        });
+      },
       optionsSet: (options) => rpcCall("beacon_options_control", { action: "set", options }),
       serverConnect: (args) => rpcCall("beacon_server_connect", args),
       accountSwitch: (args) => rpcCall("beacon_account_switch", args),
-      viaSetVersion: (version) => rpcCall("beacon_via_set_version", { version: String(version) }),
+      viaSetVersion: (version) => {
+        if (isPlainObject(version)) {
+          if (typeof version.version !== "string") {
+            return Promise.reject(invalidParamsError("Invalid viaSetVersion object: 'version' must be a string. Usage: beacon.viaSetVersion(version) or beacon.viaSetVersion({ version })"));
+          }
+          return rpcCall("beacon_via_set_version", version);
+        }
+        if (typeof version !== "string") {
+          return Promise.reject(invalidParamsError("Invalid viaSetVersion 'version' argument: expected string. Usage: beacon.viaSetVersion(version) or beacon.viaSetVersion({ version })"));
+        }
+        return rpcCall("beacon_via_set_version", { version });
+      },
       bytecodePatch: (args) => rpcCall("beacon_bytecode_patch", args),
       controlSession: (args) => rpcCall("beacon_control_session", args)
     });
@@ -958,7 +1077,7 @@ function assertReadOnlyToolCall(toolName, args) {
     if (toolName === "beacon_bytecode_export" && args.saveToMcpDir === true) {
       throw new IpcRpcError("READ_ONLY_VIOLATION", "beacon_eval forbids saveToMcpDir=true on beacon_bytecode_export");
     }
-    if (toolName === "beacon_screenshot" && args.savePath !== undefined) {
+    if (toolName === "beacon_screenshot" && args.savePath !== undefined && args.savePath !== null) {
       throw new IpcRpcError("READ_ONLY_VIOLATION", "beacon_eval forbids savePath on beacon_screenshot");
     }
     return;

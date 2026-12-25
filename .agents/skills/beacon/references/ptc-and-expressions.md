@@ -15,7 +15,7 @@ flowchart LR
 ```
 
 - **Mod side (Java 25)**: `ObserveService.java#92` captures consistent multi-section snapshots within a single client tick, and `WaitUntilService.java#62` provides zero-reflection tick-driven condition waiting powered by `ReadOnlyExpr`.
-- **Bridge side (Node.js)**: `ptc-runtime.mjs#527` executes `beacon_eval` (read-only expression) and `beacon_run` (multi-step async orchestration) in a zero-environment isolated process, keeping intermediate data in sandbox memory and returning only a compact result plus up to `4` attached screenshots.
+- **Bridge side (Node.js)**: `ptc-runtime.mjs#646` executes `beacon_eval` (read-only expression) and `beacon_run` (multi-step async orchestration) in a zero-environment isolated process, keeping intermediate data in sandbox memory and returning only a compact result plus up to `4` attached screenshots.
 
 ---
 
@@ -75,7 +75,7 @@ Evaluates a single JavaScript expression inside the isolated sandbox process (`a
 - `sources` / `observeParams` (optional): pre-runs `beacon/observe` and injects matching top-level variables (plus aliases `inv`, `perf`, and full `data`).
 - Defaults & bounds: `timeoutMs: 5000` (`100..15000`), `maxToolCalls: 16` (`1..64`), `maxOutputChars: 16000` (`500..64000`).
 
-**Read-only allowlist** (`ptc-runtime.mjs#14`, `ptc-runtime.mjs#941`):
+**Read-only allowlist** (`ptc-runtime.mjs#14`, `ptc-runtime.mjs#1075`):
 - Permits only allowlisted read-only tools; `beacon_logs_copy` is excluded.
 - `beacon_viewport`, `beacon_runtime_control`, and `beacon_options_control` permit only `action: "get"`.
 - Forbids `savePath` on `beacon_screenshot` and `saveToMcpDir: true` on `beacon_bytecode_export`.
@@ -89,7 +89,7 @@ Executes a multi-step `async` JavaScript body inside the isolated sandbox proces
 
 | Parameter | Default | Description |
 |---|---|---|
-| `code` | required | `async` JS function body (max `65536` chars, `ptc-runtime.mjs#557`) |
+| `code` | required | `async` JS function body (max `65536` chars, `ptc-runtime.mjs#676`) |
 | `sources` / `observeParams` | - | Pre-fetches one `beacon/observe` snapshot before execution |
 | `timeoutMs` | `10000` | Hard timeout (`100..60000` ms; terminates sandbox with `SIGKILL`) |
 | `maxToolCalls` | `64` | Per-run tool call budget (`1..256`) |
@@ -106,6 +106,7 @@ Return a concise summary object instead of raw large snapshots so intermediate d
 - **Helpers**: `sleep(ms)`, `waitFor(fn, { timeoutMs, intervalMs })`, `vec(x, y, z)`, `dist(a, b)`, `distXZ(a, b)`, `wrapYaw(deg)`, `yawDiff(from, to)`, `anglesTo(from, to, { eyeHeight })` (Minecraft convention: `+Z` is yaw `0`, `+X` is yaw `-90`, looking up is negative pitch), `diff(before, after, maxEntries)`, `console.log/info/warn/error`.
 - **Read-only facade** (available in both `eval` and `run`): `call`, `health`, `player`, `world`, `blocks`, `inventory`/`inv`, `performance`/`perf`, `mods`, `registries`, `observe`, `waitUntil`, `screen`, `keybindings`, `logs`, `packets`, `chatRead`, `commandComplete`, `fabricEvents`, `mixinAudit`, `jvmInspect`, `optionsGet`, `viewportGet`, `runtimeGet`, `servers`, `integrations`, `accounts`, `viaVersions`, `safety`, `screenshot`, `attachImage`.
 - **Mutating facade** (`run` only): `playerControl`, `hotbar`, `lookAt`, `attack`, `interact`, `swing`, `screenAction`, `clickWidget`, `setText`, `focusWidget`, `clickSlot`, `closeScreen`, `mouse`, `key`, `pressKey`, `releaseKey`, `tapKey`, `typeText`, `releaseAll`, `viewportSet`, `viewportReset`, `runtimeSet`, `keybindControl`, `chatSend`, `optionsSet`, `serverConnect`, `accountSwitch`, `viaSetVersion`, `bytecodePatch`, `controlSession`.
+- **Argument & null handling**: Shortcut helpers validate parameter types strictly rather than coercing objects to strings or `null` to `0`, and accept either positional or schema-matching object forms for `waitUntil`, `commandComplete`, `lookAt`, `clickWidget`, `setText`, `focusWidget`, `typeText`, `chatSend`, and `viaSetVersion` (while `hotbar`, `attack`, `interact`, and `clickSlot` require finite numbers). Optional fields whose JSON Schema omits `"null"` treat `null` as omitted, whereas explicitly nullable schema fields (such as runtime override fields) preserve `null` and required fields reject `null` with `INVALID_PARAMS`.
 
 *Passing `attach: true` to `screenshot` or `screen` (or calling `attachImage`) emits the PNG as an MCP `image` content block while keeping only metadata and `imageId` in the JS object (up to `4` images per run, `ptc-runtime.mjs#6`).*
 
@@ -113,8 +114,8 @@ Return a concise summary object instead of raw large snapshots so intermediate d
 
 ## Isolation & Error Boundaries
 
-- The sandbox spawns via `node --permission --input-type=module` with an empty `env: {}` (`ptc-runtime.mjs#599`, `ptc-runtime.mjs#1024`), so it cannot read `BEACON_IPC_TOKEN` or host environment variables.
+- The sandbox spawns via `node --permission --input-type=module` with an empty `env: {}` (`ptc-runtime.mjs#720`, `ptc-runtime.mjs#1158`), so it cannot read `BEACON_IPC_TOKEN` or host environment variables.
 - User code runs inside a `node:vm` context with `codeGeneration` and dynamic `import()` disabled, blocking globals such as `process`, `require`, `fs`, `fetch`, and `WebSocket`.
 - On `AI_CONTROL_ABORTED`, the parent immediately sends `SIGKILL` to the sandbox and skips `releaseAllInputs` (the Mod abort flow already releases held inputs).
-- **Sandbox error codes**: in addition to standard RPC error codes, `ptc-runtime.mjs` raises `PTC_TIMEOUT` (`ptc-runtime.mjs#688`), `PTC_BUDGET_EXCEEDED` (`ptc-runtime.mjs#777`), and `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#944`).
+- **Sandbox error codes**: in addition to standard RPC error codes, `ptc-runtime.mjs` raises `PTC_TIMEOUT` (`ptc-runtime.mjs#822`), `PTC_BUDGET_EXCEEDED` (`ptc-runtime.mjs#911`), and `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#1078`).
 - **Known boundary**: Node 24 `--permission` blocks filesystem, child processes, workers, and native addons, but does not provide a separate network permission flag; network isolation relies on `node:vm`, blocked network globals, and the tokenless empty environment.

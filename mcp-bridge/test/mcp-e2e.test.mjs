@@ -1397,4 +1397,244 @@ describe("Beacon MCP Bridge E2E", () => {
       await mockServer.close();
     }
   });
+
+  it("normalizes optional nulls per schema, preserves explicit nullable fields, and prevents [object Object] coercion in PTC facade", async () => {
+    const rpcLog = [];
+    const mockServer = new MockIpcServer({
+      token: null,
+      handler: (method, params) => {
+        rpcLog.push({ method, params });
+        if (method === "beacon/safety/session") {
+          return {
+            ok: true,
+            result: {
+              state: params.action === "end" ? "IDLE" : "ACTIVE_CONTROL",
+              aborted: false,
+              activeSessionId: params.action === "end" ? null : "sess-null-test"
+            }
+          };
+        }
+        if (method === "beacon/screenshot") {
+          return {
+            ok: true,
+            result: {
+              mimeType: "image/png",
+              width: 1,
+              height: 1,
+              guiScaledWidth: 1,
+              guiScaledHeight: 1,
+              guiScale: 1,
+              screenClass: null,
+              imageBase64: SAMPLE_PNG_BUFFER.toString("base64")
+            }
+          };
+        }
+        if (method === "beacon/screen/inspect") {
+          return { ok: true, result: { active: true } };
+        }
+        if (method === "beacon/world/get") {
+          return { ok: true, result: { entities: [] } };
+        }
+        if (method === "beacon/chat/send") {
+          return { ok: true, result: { sent: true, message: params.message } };
+        }
+        if (method === "beacon/screen/action") {
+          return { ok: true, result: { ok: true, received: params } };
+        }
+        if (method === "beacon/input/keyboard") {
+          return { ok: true, result: { ok: true, received: params } };
+        }
+        if (method === "beacon/via/set_version") {
+          return { ok: true, result: { ok: true, version: params.version } };
+        }
+        if (method === "beacon/runtime/set") {
+          return { ok: true, result: { ok: true, received: params } };
+        }
+        if (method === "beacon/player/control") {
+          return { ok: true, result: { ok: true, received: params } };
+        }
+        return undefined;
+      }
+    });
+
+    const url = await mockServer.start();
+    const client = new McpStdioClient({
+      env: { BEACON_IPC_URL: url }
+    });
+
+    try {
+      await client.request("initialize", { protocolVersion: "2025-03-26" });
+
+      // 1. Optional non-nullable fields passed as null are stripped (including nested optional fields)
+      const worldNull = await client.request("tools/call", {
+        name: "beacon_get_world",
+        arguments: { entityRadius: null, entityLimit: null, entityType: null }
+      });
+      assert.equal(worldNull.result.isError, false);
+      const worldRpc = rpcLog.findLast((r) => r.method === "beacon/world/get");
+      assert.deepEqual(worldRpc.params, {});
+
+      const inspectNull = await client.request("tools/call", {
+        name: "beacon_screen_inspect",
+        arguments: { includeScreenshot: null, scale: null, crop: null }
+      });
+      assert.equal(inspectNull.result.isError, false);
+
+      // Nested optional null stripped; required null still rejected
+      const shotNullCropOpt = await client.request("tools/call", {
+        name: "beacon_screenshot",
+        arguments: {
+          savePath: null,
+          crop: { x: 0, y: 0, width: 100, height: 100, coordMode: null }
+        }
+      });
+      assert.equal(shotNullCropOpt.result.isError, false);
+      const shotRpc = rpcLog.findLast((r) => r.method === "beacon/screenshot");
+      assert.equal("savePath" in shotRpc.params, false);
+      assert.equal("coordMode" in shotRpc.params.crop, false);
+
+      const shotNullCropReq = await client.request("tools/call", {
+        name: "beacon_screenshot",
+        arguments: { crop: { x: 0, y: 0, width: null, height: 100 } }
+      });
+      assert.equal(shotNullCropReq.result.isError, true);
+      assert.equal(JSON.parse(shotNullCropReq.result.content[0].text).code, "INVALID_PARAMS");
+
+      // Required top-level null and unknown null field are still rejected
+      const chatNullMsg = await client.request("tools/call", {
+        name: "beacon_chat_send",
+        arguments: { message: null }
+      });
+      assert.equal(chatNullMsg.result.isError, true);
+      assert.equal(JSON.parse(chatNullMsg.result.content[0].text).code, "INVALID_PARAMS");
+
+      const unknownNull = await client.request("tools/call", {
+        name: "beacon_get_world",
+        arguments: { bogusField: null }
+      });
+      assert.equal(unknownNull.result.isError, true);
+      assert.equal(JSON.parse(unknownNull.result.content[0].text).code, "INVALID_PARAMS");
+
+      // 2. Explicitly nullable schema fields preserve null (beacon_runtime_control)
+      const rtNullable = await client.request("tools/call", {
+        name: "beacon_runtime_control",
+        arguments: { action: "set", noHostMouseGrab: null, runInBackground: null, backgroundFps: null }
+      });
+      assert.equal(rtNullable.result.isError, false);
+      const rtRpc = rpcLog.findLast((r) => r.method === "beacon/runtime/set");
+      assert.deepEqual(rtRpc.params, {
+        noHostMouseGrab: null,
+        runInBackground: null,
+        backgroundFps: null
+      });
+
+      // 3. beacon_eval allows savePath: null on beacon_screenshot and handles null coordinates safely
+      const evalShotNull = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: {
+          expr: "({ shot: await beacon.screenshot({ savePath: null }), dBad: dist({ x: null, y: 64, z: 0 }, [0, 64, 0]) })"
+        }
+      });
+      assert.equal(evalShotNull.result.isError, false);
+      const evalJson = JSON.parse(evalShotNull.result.content[0].text);
+      assert.equal(evalJson.result.shot.width, 1);
+      assert.equal(evalJson.result.dBad, null); // NaN serialized as null
+
+      // 4. beacon_run facade accepts object forms and null optional params cleanly
+      rpcLog.length = 0;
+      const runFacadeOk = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: {
+          code: `
+            const c1 = await beacon.chatSend("/time set day", null);
+            const c2 = await beacon.chatSend({ message: "/say hi", waitForFeedbackMs: null });
+            await beacon.clickWidget({ textMatch: "Done" });
+            await beacon.setText({ index: 0, text: "seed" });
+            await beacon.focusWidget("Search", null);
+            await beacon.typeText({ text: "hello", submit: null });
+            await beacon.viaSetVersion({ version: "1.20.4" });
+            await beacon.tapKey("key.keyboard.space", null);
+            await beacon.lookAt({ yaw: 45, pitch: -10 });
+            await beacon.runtimeSet({ noHostMouseGrab: null });
+            return { c1: c1.message, c2: c2.message };
+          `
+        }
+      });
+      assert.equal(runFacadeOk.result.isError, false);
+      const runOkJson = JSON.parse(runFacadeOk.result.content[0].text);
+      assert.deepEqual(runOkJson.result, { c1: "/time set day", c2: "/say hi" });
+
+      const chatCalls = rpcLog.filter((r) => r.method === "beacon/chat/send");
+      assert.deepEqual(chatCalls.map((c) => c.params), [
+        { message: "/time set day" },
+        { message: "/say hi" }
+      ]);
+      const screenCalls = rpcLog.filter((r) => r.method === "beacon/screen/action");
+      assert.deepEqual(screenCalls[0].params, { textMatch: "Done", action: "click_widget" });
+      assert.deepEqual(screenCalls[1].params, { index: 0, text: "seed", action: "set_text" });
+      assert.deepEqual(screenCalls[2].params, { action: "focus_widget", textMatch: "Search", focused: true });
+      const kbCalls = rpcLog.filter((r) => r.method === "beacon/input/keyboard");
+      assert.deepEqual(kbCalls[0].params, { action: "type_text", text: "hello", submit: false });
+      assert.deepEqual(kbCalls[1].params, { action: "tap", key: "key.keyboard.space", holdMs: 40 });
+      assert.equal(rpcLog.find((r) => r.method === "beacon/via/set_version").params.version, "1.20.4");
+      assert.deepEqual(rpcLog.find((r) => r.method === "beacon/player/control").params, {
+        action: "look_at",
+        yaw: 45,
+        pitch: -10
+      });
+      assert.deepEqual(
+        rpcLog.find((r) => r.method === "beacon/runtime/set" && "noHostMouseGrab" in r.params).params,
+        { noHostMouseGrab: null }
+      );
+
+      // 5. Invalid non-string / null arguments fail loudly with INVALID_PARAMS instead of coercing to [object Object] or 0
+      rpcLog.length = 0;
+      const runRejects = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: {
+          code: `
+            const results = {};
+            for (const [name, fn] of [
+              ["chatSendObjNoMsg", () => beacon.chatSend({ text: "/say oops" })],
+              ["chatSendNull", () => beacon.chatSend(null)],
+              ["typeTextObjNoText", () => beacon.typeText({ value: "abc" })],
+              ["setTextBad", () => beacon.setText(0, { bad: true })],
+              ["viaBad", () => beacon.viaSetVersion({ ver: "1.20.4" })],
+              ["hotbarNull", () => beacon.hotbar(null)],
+              ["attackNull", () => beacon.attack(null)],
+              ["lookAtNullCoord", () => beacon.lookAt({ x: null, y: 64, z: 0 })],
+              ["callObj", () => beacon.call({ name: "beacon_health" })]
+            ]) {
+              try {
+                await fn();
+                results[name] = "OK";
+              } catch (e) {
+                results[name] = e.code;
+              }
+            }
+            return results;
+          `
+        }
+      });
+      assert.equal(runRejects.result.isError, false);
+      assert.deepEqual(JSON.parse(runRejects.result.content[0].text).result, {
+        chatSendObjNoMsg: "INVALID_PARAMS",
+        chatSendNull: "INVALID_PARAMS",
+        typeTextObjNoText: "INVALID_PARAMS",
+        setTextBad: "INVALID_PARAMS",
+        viaBad: "INVALID_PARAMS",
+        hotbarNull: "INVALID_PARAMS",
+        attackNull: "INVALID_PARAMS",
+        lookAtNullCoord: "INVALID_PARAMS",
+        callObj: "INVALID_PARAMS"
+      });
+      assert.equal(rpcLog.some((r) => r.method === "beacon/chat/send"), false);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/input/keyboard"), false);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/player/control"), false);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/via/set_version"), false);
+    } finally {
+      await client.close();
+      await mockServer.close();
+    }
+  });
 });
