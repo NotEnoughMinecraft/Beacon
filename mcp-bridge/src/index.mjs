@@ -45,6 +45,10 @@ export function parseCliArgs(argv) {
       opts.bytecodeDir = argv[++i];
     } else if (arg.startsWith("--bytecode-dir=")) {
       opts.bytecodeDir = arg.slice("--bytecode-dir=".length);
+    } else if (arg === "--skills-dir" && i + 1 < argv.length) {
+      opts.skillsDir = argv[++i];
+    } else if (arg.startsWith("--skills-dir=")) {
+      opts.skillsDir = arg.slice("--skills-dir=".length);
     }
   }
   return opts;
@@ -64,6 +68,7 @@ function printHelp() {
       "  --workspace-dir <dir>    Workspace root for saved screenshots/artifacts",
       "  --log-dir <dir>          Target directory for beacon_logs_copy (overrides BEACON_MCP_LOG_DIR)",
       "  --bytecode-dir <dir>     Target directory for beacon_bytecode_export saveToMcpDir",
+      "  --skills-dir <dir>       Skill directory for beacon_read_skill (overrides BEACON_SKILLS_DIR)",
       "  -h, --help               Show this help",
       "  -v, --version            Show version",
       ""
@@ -94,7 +99,8 @@ export function main(argv = process.argv.slice(2)) {
   const toolRegistry = createToolRegistry({
     workspaceDir: cli.workspaceDir,
     logDir: cli.logDir,
-    bytecodeDir: cli.bytecodeDir
+    bytecodeDir: cli.bytecodeDir,
+    skillsDir: cli.skillsDir
   });
 
   const resourceRegistry = createResourceRegistry();

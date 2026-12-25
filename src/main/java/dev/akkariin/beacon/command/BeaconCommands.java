@@ -5,6 +5,7 @@ import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.integration.IntegrationRegistry;
 import dev.akkariin.beacon.integration.IntegrationStatus;
 import dev.akkariin.beacon.ipc.IpcServer;
+import dev.akkariin.beacon.ipc.RelayClient;
 import dev.akkariin.beacon.safety.SafetyController;
 import dev.akkariin.beacon.safety.SafetyStateSnapshot;
 import dev.akkariin.beacon.service.debug.ChatService;
@@ -56,6 +57,16 @@ public final class BeaconCommands {
                                 .executes(ctx -> runValidator(beaconClient, ctx.getSource())))
                         .then(ClientCommands.literal("config")
                                 .executes(ctx -> openConfig(beaconClient, ctx.getSource())))
+                        .then(ClientCommands.literal("relay")
+                                .executes(ctx -> showRelayStatus(beaconClient, ctx.getSource()))
+                                .then(ClientCommands.literal("status")
+                                        .executes(ctx -> showRelayStatus(beaconClient, ctx.getSource())))
+                                .then(ClientCommands.literal("pair")
+                                        .executes(ctx -> pairRelay(beaconClient, ctx.getSource())))
+                                .then(ClientCommands.literal("revoke")
+                                        .executes(ctx -> revokeRelay(beaconClient, ctx.getSource())))
+                                .then(ClientCommands.literal("reconnect")
+                                        .executes(ctx -> reconnectRelay(beaconClient, ctx.getSource()))))
                 )
         );
     }
@@ -157,6 +168,87 @@ public final class BeaconCommands {
 
     private static int openConfig(BeaconClient beaconClient, FabricClientCommandSource source) {
         BeaconConfigScreen.openDeferred(beaconClient);
+        return 1;
+    }
+
+    private static int showRelayStatus(BeaconClient beaconClient, FabricClientCommandSource source) {
+        RelayClient relay = beaconClient.getRelayClient();
+        if (relay == null) {
+            sendFeedback(source, Component.literal("[Beacon Relay] Not initialized").withStyle(ChatFormatting.YELLOW));
+            return 1;
+        }
+        RelayClient.Status status = relay.getStatus();
+        ChatFormatting color = switch (status.state()) {
+            case CONNECTED -> ChatFormatting.GREEN;
+            case CONNECTING -> ChatFormatting.YELLOW;
+            case ERROR -> ChatFormatting.RED;
+            case DISABLED -> ChatFormatting.GRAY;
+        };
+        sendFeedback(source, Component.literal("[Beacon Relay] ")
+                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                .append(Component.literal(status.state().name()).withStyle(color))
+                .append(Component.literal(status.relayUrl().isBlank() ? "" : " (" + status.relayUrl() + ")")
+                        .withStyle(ChatFormatting.GRAY)));
+        if (status.hasActivePairCode()) {
+            long secLeft = Math.max(0L, (status.pairExpiresAtMs() - System.currentTimeMillis()) / 1000L);
+            sendFeedback(source, Component.literal("  Pairing code: " + status.pairCode() + " (" + secLeft + "s left)")
+                    .withStyle(ChatFormatting.AQUA));
+        }
+        if (status.lastError() != null && !status.lastError().isBlank()) {
+            sendFeedback(source, Component.literal("  Error: " + status.lastError()).withStyle(ChatFormatting.RED));
+        }
+        return 1;
+    }
+
+    private static int pairRelay(BeaconClient beaconClient, FabricClientCommandSource source) {
+        RelayClient relay = beaconClient.getRelayClient();
+        if (relay == null) {
+            sendFeedback(source, Component.literal("[Beacon Relay] Not initialized").withStyle(ChatFormatting.RED));
+            return 1;
+        }
+        Minecraft client = Minecraft.getInstance();
+        relay.requestNewPairCodeAsync(result -> client.execute(() -> {
+            if (result.ok()) {
+                long secLeft = Math.max(0L, (result.expiresAtMs() - System.currentTimeMillis()) / 1000L);
+                sendFeedback(source, Component.literal("[Beacon Relay] Pairing code: ")
+                        .withStyle(ChatFormatting.GOLD)
+                        .append(Component.literal(result.pairCode()).withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
+                        .append(Component.literal(" (" + secLeft + "s)").withStyle(ChatFormatting.GRAY)));
+            } else {
+                sendFeedback(source, Component.literal("[Beacon Relay] Pair failed: " + result.error())
+                        .withStyle(ChatFormatting.RED));
+            }
+        }));
+        return 1;
+    }
+
+    private static int revokeRelay(BeaconClient beaconClient, FabricClientCommandSource source) {
+        RelayClient relay = beaconClient.getRelayClient();
+        if (relay == null) {
+            sendFeedback(source, Component.literal("[Beacon Relay] Not initialized").withStyle(ChatFormatting.RED));
+            return 1;
+        }
+        Minecraft client = Minecraft.getInstance();
+        relay.revokeTokensAsync(result -> client.execute(() -> {
+            if (result.ok()) {
+                sendFeedback(source, Component.literal("[Beacon Relay] Revoked " + result.revoked() + " MCP token(s).")
+                        .withStyle(ChatFormatting.GREEN));
+            } else {
+                sendFeedback(source, Component.literal("[Beacon Relay] Revoke failed: " + result.error())
+                        .withStyle(ChatFormatting.RED));
+            }
+        }));
+        return 1;
+    }
+
+    private static int reconnectRelay(BeaconClient beaconClient, FabricClientCommandSource source) {
+        RelayClient relay = beaconClient.getRelayClient();
+        if (relay == null) {
+            sendFeedback(source, Component.literal("[Beacon Relay] Not initialized").withStyle(ChatFormatting.RED));
+            return 1;
+        }
+        relay.syncWithConfig();
+        sendFeedback(source, Component.literal("[Beacon Relay] Reconnecting...").withStyle(ChatFormatting.AQUA));
         return 1;
     }
 

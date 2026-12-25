@@ -1,8 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { IpcRpcError } from "./ipc-client.mjs";
 import { createPtcRuntime } from "./ptc-runtime.mjs";
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_SKILLS_DIR = path.resolve(MODULE_DIR, "../../.agents/skills/beacon");
+const MAX_SKILL_BYTES = 512 * 1024;
 
 const CONTROL_MODES = {
   READ_ONLY: "READ_ONLY",
@@ -72,6 +77,13 @@ export function createToolRegistry(options = {}) {
     options.bytecodeDir || process.env.BEACON_MCP_BYTECODE_DIR || workspaceDir
   );
 
+  const remote = options.remote === true;
+  const isPtcAllowed = () => (typeof options.allowPtc === "function" ? options.allowPtc() !== false : options.allowPtc !== false);
+  const resolveSkillsDir = () => {
+    const raw = typeof options.skillsDir === "function" ? options.skillsDir() : options.skillsDir;
+    return path.resolve(raw || process.env.BEACON_SKILLS_DIR || DEFAULT_SKILLS_DIR);
+  };
+
   const ptcRuntime = createPtcRuntime();
   const toolDefs = buildToolDefinitions();
   const toolMap = new Map(toolDefs.map((t) => [t.name, t]));
@@ -83,15 +95,21 @@ export function createToolRegistry(options = {}) {
   };
 
   function listTools() {
-    return toolDefs.map(({ name, description, inputSchema, annotations }) => ({
-      name,
-      description,
-      inputSchema,
-      annotations
-    }));
+    const allowPtc = isPtcAllowed();
+    return toolDefs
+      .filter((t) => allowPtc || (t.name !== "beacon_eval" && t.name !== "beacon_run"))
+      .map(({ name, description, inputSchema, annotations }) => ({
+        name,
+        description,
+        inputSchema,
+        annotations
+      }));
   }
 
   async function callTool(name, rawArgs, ipcClient) {
+    if (!isPtcAllowed() && (name === "beacon_eval" || name === "beacon_run")) {
+      throw new IpcRpcError("INVALID_PARAMS", `${name} is disabled on this relay server`);
+    }
     const tool = toolMap.get(name);
     if (!tool) {
       throw new IpcRpcError("METHOD_NOT_FOUND", `Unknown MCP tool: ${name}`, { tool: name });
@@ -112,6 +130,8 @@ export function createToolRegistry(options = {}) {
         logBaseDir,
         defaultBytecodeDir,
         bytecodeBaseDir,
+        remote,
+        getSkillsDir: resolveSkillsDir,
         toolRegistry: registry,
         ptcRuntime
       });
@@ -342,6 +362,9 @@ function buildToolDefinitions() {
       async execute(args, ipcClient, ctx) {
         let resolvedSavePath = null;
         if (args.savePath !== undefined) {
+          if (ctx.remote) {
+            throw new IpcRpcError("INVALID_PARAMS", "savePath is disabled in remote relay mode");
+          }
           if (typeof args.savePath !== "string" || args.savePath.trim().length === 0) {
             throw new IpcRpcError("INVALID_PARAMS", "savePath must be a non-empty string");
           }
@@ -726,6 +749,9 @@ function buildToolDefinitions() {
         }
       },
       async execute(args, ipcClient, ctx) {
+        if (ctx.remote) {
+          throw new IpcRpcError("INVALID_PARAMS", "beacon_logs_copy is disabled in remote relay mode; use beacon_logs_read instead");
+        }
         const logFile = args.logFile ?? "latest.log";
         if (typeof logFile !== "string" || logFile.trim().length === 0) {
           throw new IpcRpcError("INVALID_PARAMS", "logFile must be a non-empty string");
@@ -824,6 +850,9 @@ function buildToolDefinitions() {
         }
 
         const saveToMcpDir = args.saveToMcpDir === true;
+        if (saveToMcpDir && ctx.remote) {
+          throw new IpcRpcError("INVALID_PARAMS", "saveToMcpDir is disabled in remote relay mode");
+        }
         const requestedFormat = args.format ?? (saveToMcpDir ? "both" : "asm_text");
 
         const result = await ipcClient.callRpc("beacon/bytecode/export", {
@@ -1350,6 +1379,72 @@ function buildToolDefinitions() {
           ipcClient
         });
       }
+    },
+
+    // =========================================================================
+    // Skill Documentation Reader (local & remote relay)
+    // =========================================================================
+    {
+      name: "beacon_read_skill",
+      description: "Read Beacon agent skill markdown files (SKILL.md or references/*.md) and list all available skill files.",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          file: {
+            type: "string",
+            default: "SKILL.md",
+            description: "Relative markdown file path inside the Beacon skill directory (e.g. 'SKILL.md' or 'references/ui-and-viewport.md')."
+          }
+        }
+      },
+      async execute(args, _ipcClient, ctx) {
+        const skillsDir = ctx.getSkillsDir();
+        const requested = args.file ?? "SKILL.md";
+        if (typeof requested !== "string" || requested.trim().length === 0) {
+          throw new IpcRpcError("INVALID_PARAMS", "file must be a non-empty relative markdown path");
+        }
+        const normalizedReq = requested.trim().replaceAll("\\", "/");
+        if (path.isAbsolute(normalizedReq) || normalizedReq.startsWith("/") || !normalizedReq.endsWith(".md")) {
+          throw new IpcRpcError("INVALID_PARAMS", "file must be a relative .md path inside the skill directory");
+        }
+
+        let dirStat;
+        try {
+          dirStat = await fs.stat(skillsDir);
+        } catch {
+          throw new IpcRpcError("EXECUTION_ERROR", "Beacon skill directory not found");
+        }
+        if (!dirStat.isDirectory()) {
+          throw new IpcRpcError("EXECUTION_ERROR", "Beacon skill directory is invalid");
+        }
+
+        const targetPath = await resolveSafePath(normalizedReq, skillsDir, "file");
+        let stat;
+        try {
+          stat = await fs.stat(targetPath);
+        } catch {
+          const availableFiles = await listSkillMarkdownFiles(skillsDir);
+          throw new IpcRpcError("INVALID_PARAMS", `Skill file not found: ${normalizedReq}`, { availableFiles });
+        }
+        if (!stat.isFile()) {
+          throw new IpcRpcError("INVALID_PARAMS", `Skill path is not a regular file: ${normalizedReq}`);
+        }
+        if (stat.size > MAX_SKILL_BYTES) {
+          throw new IpcRpcError("INVALID_PARAMS", `Skill file exceeds maximum size of ${MAX_SKILL_BYTES} bytes`);
+        }
+
+        const [content, availableFiles] = await Promise.all([
+          fs.readFile(targetPath, "utf8"),
+          listSkillMarkdownFiles(skillsDir)
+        ]);
+        return textJsonResult({
+          file: path.relative(await fs.realpath(skillsDir), targetPath).split(path.sep).join("/"),
+          content,
+          availableFiles
+        });
+      }
     }
   ];
 }
@@ -1664,4 +1759,34 @@ function textJsonResult(data) {
     ],
     isError: false
   };
+}
+
+async function listSkillMarkdownFiles(skillsDir) {
+  const realRoot = await fs.realpath(skillsDir);
+  const results = [];
+
+  async function walk(dir) {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      let real;
+      try {
+        real = await fs.realpath(full);
+      } catch {
+        continue;
+      }
+      const rel = path.relative(realRoot, real);
+      if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && entry.name.endsWith(".md")) {
+        results.push(rel.split(path.sep).join("/"));
+      }
+    }
+  }
+
+  await walk(realRoot);
+  return results.sort();
 }

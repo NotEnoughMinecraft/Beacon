@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node src/index.mjs",
+    "relay": "node src/relay.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {

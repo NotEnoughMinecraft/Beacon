@@ -62,7 +62,8 @@ const EXPECTED_TOOLS = [
   "beacon_observe",
   "beacon_wait_until",
   "beacon_eval",
-  "beacon_run"
+  "beacon_run",
+  "beacon_read_skill"
 ];
 
 class MockIpcServer {
@@ -1632,6 +1633,58 @@ describe("Beacon MCP Bridge E2E", () => {
       assert.equal(rpcLog.some((r) => r.method === "beacon/input/keyboard"), false);
       assert.equal(rpcLog.some((r) => r.method === "beacon/player/control"), false);
       assert.equal(rpcLog.some((r) => r.method === "beacon/via/set_version"), false);
+    } finally {
+      await client.close();
+      await mockServer.close();
+    }
+  });
+
+  it("reads Beacon skill files and blocks path traversal", async () => {
+    const mockServer = new MockIpcServer();
+    await mockServer.start();
+    const client = new McpStdioClient({
+      args: ["--url", mockServer.url, "--token", mockServer.token]
+    });
+    try {
+      await client.request("initialize", {
+        protocolVersion: "2025-03-26",
+        clientInfo: { name: "test", version: "1.0.0" },
+        capabilities: {}
+      });
+
+      const root = await client.request("tools/call", {
+        name: "beacon_read_skill",
+        arguments: {}
+      });
+      assert.equal(root.result.isError, false);
+      const parsedRoot = JSON.parse(root.result.content[0].text);
+      assert.equal(parsedRoot.file, "SKILL.md");
+      assert.match(parsedRoot.content, /name:\s*beacon/);
+      assert.ok(parsedRoot.availableFiles.includes("SKILL.md"));
+      assert.ok(parsedRoot.availableFiles.includes("references/ptc-and-expressions.md"));
+
+      const ref = await client.request("tools/call", {
+        name: "beacon_read_skill",
+        arguments: { file: "references/ptc-and-expressions.md" }
+      });
+      assert.equal(ref.result.isError, false);
+      const parsedRef = JSON.parse(ref.result.content[0].text);
+      assert.equal(parsedRef.file, "references/ptc-and-expressions.md");
+      assert.ok(parsedRef.content.length > 50);
+
+      const traversal = await client.request("tools/call", {
+        name: "beacon_read_skill",
+        arguments: { file: "../../../README.md" }
+      });
+      assert.equal(traversal.result.isError, true);
+      assert.equal(JSON.parse(traversal.result.content[0].text).code, "INVALID_PARAMS");
+
+      const nonMd = await client.request("tools/call", {
+        name: "beacon_read_skill",
+        arguments: { file: "package.json" }
+      });
+      assert.equal(nonMd.result.isError, true);
+      assert.equal(JSON.parse(nonMd.result.content[0].text).code, "INVALID_PARAMS");
     } finally {
       await client.close();
       await mockServer.close();

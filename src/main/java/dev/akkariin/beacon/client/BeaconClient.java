@@ -7,8 +7,10 @@ import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.control.BeaconRuntime;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.IpcServer;
+import dev.akkariin.beacon.ipc.RelayClient;
 import dev.akkariin.beacon.ipc.RpcDispatcher;
 import dev.akkariin.beacon.safety.SafetyController;
+import dev.akkariin.beacon.service.debug.ChatService;
 import dev.akkariin.beacon.service.debug.DebugRpcRegistrar;
 import dev.akkariin.beacon.service.debug.FabricEventService;
 import dev.akkariin.beacon.service.debug.LogService;
@@ -24,9 +26,11 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -62,6 +66,7 @@ public final class BeaconClient implements ClientModInitializer {
     private WaitUntilService waitUntilService;
     private RpcDispatcher dispatcher;
     private volatile IpcServer ipcServer;
+    private volatile RelayClient relayClient;
     private Thread shutdownHook;
 
     public BeaconClient() {
@@ -160,6 +165,30 @@ public final class BeaconClient implements ClientModInitializer {
                     config.getHost(), config.getPort(), e);
         }
 
+        this.relayClient = new RelayClient(
+                this.config,
+                this.dispatcher,
+                this.clientExecutor,
+                () -> {
+                    IpcServer current = this.ipcServer;
+                    return current != null ? current.buildHealthJson() : dispatcher.getSafetyController().getSnapshot().toJson();
+                },
+                msg -> {
+                    ChatService.recordIncomingStatic("relay", "beacon", msg, false);
+                    minecraft.execute(() -> {
+                        if (minecraft.player != null) {
+                            minecraft.player.sendSystemMessage(
+                                    Component.literal("[Beacon Relay] " + msg).withStyle(ChatFormatting.AQUA)
+                            );
+                        }
+                    });
+                },
+                () -> minecraft.getUser() != null ? minecraft.getUser().getName() : "Beacon",
+                resolveModVersion(),
+                BeaconMod.MINECRAFT_VERSION
+        );
+        this.relayClient.start();
+
         BeaconCommands.register(this);
         BeaconConfigScreen.registerHooks(this);
         BeaconAutoValidator.register(this);
@@ -172,6 +201,9 @@ public final class BeaconClient implements ClientModInitializer {
     public void shutdown() {
         if (!stopped.compareAndSet(false, true)) {
             return;
+        }
+        if (relayClient != null) {
+            relayClient.stop(true);
         }
         if (ipcServer != null) {
             ipcServer.stop();
@@ -216,6 +248,7 @@ public final class BeaconClient implements ClientModInitializer {
 
         synchronized (ipcLock) {
             BeaconConfig previous = config.copy();
+            boolean relayChanged = config.hasRelayChanged(updated);
             boolean wasRunning = ipcServer != null && ipcServer.isRunning();
             BeaconConfig.ApplyResult diff = config.applyFrom(updated);
             boolean needRestart = diff.bindChanged() || !wasRunning;
@@ -267,6 +300,9 @@ public final class BeaconClient implements ClientModInitializer {
             }
 
             BeaconKeyMappings.syncAbortKeyLabel(safetyController);
+            if (relayChanged && relayClient != null) {
+                relayClient.syncWithConfig();
+            }
             return new ConfigApplyOutcome(true, restarted, isIpcRunning(), null);
         }
     }
@@ -303,6 +339,10 @@ public final class BeaconClient implements ClientModInitializer {
 
     public IpcServer getIpcServer() {
         return ipcServer;
+    }
+
+    public RelayClient getRelayClient() {
+        return relayClient;
     }
 
     private static void releaseNonVirtualKeyMappings(Minecraft client) {

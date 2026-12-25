@@ -37,7 +37,8 @@ const STRICT_READ_ONLY_TOOLS = new Set([
   "beacon_integrations_status",
   "beacon_account_list",
   "beacon_via_versions",
-  "beacon_safety_status"
+  "beacon_safety_status",
+  "beacon_read_skill"
 ]);
 
 const ACTION_GATED_READ_ONLY_TOOLS = new Set([
@@ -692,6 +693,7 @@ export function createPtcRuntime() {
     let totalToolCalls = 0;
     let usedMutating = false;
     let aborted = false;
+    let skipCleanup = false;
     let timedOut = false;
     let managedSessionId = null;
     let heartbeatTimer = null;
@@ -936,11 +938,15 @@ export function createPtcRuntime() {
               result: unwrapped
             });
           } catch (err) {
-            if (err?.code === "AI_CONTROL_ABORTED") {
-              aborted = true;
+            if (err?.code === "AI_CONTROL_ABORTED" || err?.code === "UNAUTHORIZED") {
+              if (err.code === "AI_CONTROL_ABORTED") {
+                aborted = true;
+              } else {
+                skipCleanup = true;
+              }
               finish({
                 ok: false,
-                error: err instanceof IpcRpcError ? err.toPayload() : { code: "AI_CONTROL_ABORTED", message: err.message }
+                error: err instanceof IpcRpcError ? err.toPayload() : { code: err.code, message: err.message }
               });
               return;
             }
@@ -967,7 +973,7 @@ export function createPtcRuntime() {
     });
 
     // Best-effort safety cleanup for mutating runs
-    const shouldRelease = !isEval && !aborted && usedMutating && (autoReleaseInputs || !runOutcome.ok || timedOut);
+    const shouldRelease = !isEval && !aborted && !skipCleanup && usedMutating && (autoReleaseInputs || !runOutcome.ok || timedOut);
     if (shouldRelease) {
       try {
         await ipcClient.callRpc("beacon/runtime/set", { releaseAllInputs: true });
@@ -975,7 +981,7 @@ export function createPtcRuntime() {
         // Ignore cleanup failures (e.g. player aborted mid-teardown or client closed)
       }
     }
-    if (managedSessionId && !aborted) {
+    if (managedSessionId && !aborted && !skipCleanup) {
       try {
         await ipcClient.callRpc("beacon/safety/session", { action: "end", sessionId: managedSessionId });
       } catch {

@@ -1,6 +1,6 @@
 # Beacon MCP 工具与资源参考
 
-`mcp-bridge` 共暴露 **43 个 MCP 工具**与 **7 个只读资源**（定义见 `tools.mjs#139` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
+`mcp-bridge` 共暴露 **44 个 MCP 工具**与 **7 个只读资源**（定义见 `tools.mjs#159` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
 
 ## R1 — 观察、查询与基础操控
 
@@ -76,6 +76,7 @@
 | `beacon_wait_until` | `READ_ONLY` | 客户端 tick 驱动的零反射只读表达式等待器 |
 | `beacon_eval` | `READ_ONLY` | 隔离沙盒内的单条只读 JS 表达式求值（暂停态下仍可用） |
 | `beacon_run` | `MUTATING` | 隔离沙盒内的多步 async JS 编排，支持持久 `state`、截图附带、自动会话租约与输入清理 |
+| `beacon_read_skill` | `READ_ONLY` | 读取 Beacon 技能目录中的 Markdown 文档（`SKILL.md` 及 `references/*.md`）并返回可用文件列表 |
 
 ## MCP 资源（`beacon://*`）
 

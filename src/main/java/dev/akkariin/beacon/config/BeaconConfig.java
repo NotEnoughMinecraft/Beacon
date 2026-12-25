@@ -57,6 +57,10 @@ public final class BeaconConfig {
     private volatile boolean noHostMouseGrab;
     private volatile boolean runInBackground;
     private volatile int backgroundFps;
+    private volatile boolean relayEnabled;
+    private volatile String relayUrl;
+    private volatile String relayToken;
+    private volatile String relayName;
 
     public BeaconConfig(
             String host,
@@ -98,6 +102,29 @@ public final class BeaconConfig {
             boolean runInBackground,
             int backgroundFps
     ) {
+        this(host, port, token, authEnabled, abortKey, defaultSessionTtlMs, defaultRpcTimeoutMs,
+                autoTest, autoTestExit, noHostMouseGrab, runInBackground, backgroundFps,
+                false, "", "", "");
+    }
+
+    public BeaconConfig(
+            String host,
+            int port,
+            String token,
+            boolean authEnabled,
+            String abortKey,
+            long defaultSessionTtlMs,
+            long defaultRpcTimeoutMs,
+            boolean autoTest,
+            boolean autoTestExit,
+            boolean noHostMouseGrab,
+            boolean runInBackground,
+            int backgroundFps,
+            boolean relayEnabled,
+            String relayUrl,
+            String relayToken,
+            String relayName
+    ) {
         this.host = (host == null || host.isBlank()) ? DEFAULT_HOST : host.trim();
         this.port = port < 0 || port > 65535 ? DEFAULT_PORT : port;
         String normalizedToken = token == null ? "" : token.trim();
@@ -112,6 +139,10 @@ public final class BeaconConfig {
         this.noHostMouseGrab = noHostMouseGrab;
         this.runInBackground = runInBackground;
         this.backgroundFps = clampBackgroundFps(backgroundFps);
+        this.relayEnabled = relayEnabled;
+        this.relayUrl = normalizeRelayUrl(relayUrl);
+        this.relayToken = relayToken == null ? "" : relayToken.trim();
+        this.relayName = relayName == null ? "" : relayName.trim();
     }
 
     public static BeaconConfig createDefault() {
@@ -181,6 +212,10 @@ public final class BeaconConfig {
         boolean noHostMouseGrab = true;
         boolean runInBackground = true;
         int backgroundFps = DEFAULT_BACKGROUND_FPS;
+        boolean relayEnabled = false;
+        String relayUrl = "";
+        String relayToken = "";
+        String relayName = "";
 
         boolean fileExisted = Files.isRegularFile(configFile);
         if (fileExisted) {
@@ -199,6 +234,10 @@ public final class BeaconConfig {
                     noHostMouseGrab = readBoolean(obj, "noHostMouseGrab", noHostMouseGrab);
                     runInBackground = readBoolean(obj, "runInBackground", runInBackground);
                     backgroundFps = readInt(obj, "backgroundFps", backgroundFps);
+                    relayEnabled = readBoolean(obj, "relayEnabled", relayEnabled);
+                    relayUrl = readString(obj, "relayUrl", relayUrl);
+                    relayToken = readString(obj, "relayToken", relayToken);
+                    relayName = readString(obj, "relayName", relayName);
                 }
             } catch (Exception ignored) {
                 // Fall back cleanly to defaults if beacon.json is unreadable or malformed.
@@ -217,7 +256,11 @@ public final class BeaconConfig {
                 autoTestExit,
                 noHostMouseGrab,
                 runInBackground,
-                backgroundFps
+                backgroundFps,
+                relayEnabled,
+                relayUrl,
+                relayToken,
+                relayName
         );
 
         if (!fileExisted) {
@@ -240,7 +283,11 @@ public final class BeaconConfig {
                 autoTestExit,
                 noHostMouseGrab,
                 runInBackground,
-                backgroundFps
+                backgroundFps,
+                relayEnabled,
+                relayUrl,
+                relayToken,
+                relayName
         );
         clone.token = this.token;
         return clone;
@@ -270,6 +317,10 @@ public final class BeaconConfig {
         this.noHostMouseGrab = updated.noHostMouseGrab;
         this.runInBackground = updated.runInBackground;
         this.backgroundFps = updated.backgroundFps;
+        this.relayEnabled = updated.relayEnabled;
+        this.relayUrl = updated.relayUrl;
+        this.relayToken = updated.relayToken;
+        this.relayName = updated.relayName;
 
         boolean effectiveTokenChanged = false;
         if (tokenConfigChanged) {
@@ -299,6 +350,20 @@ public final class BeaconConfig {
         this.noHostMouseGrab = snapshot.noHostMouseGrab;
         this.runInBackground = snapshot.runInBackground;
         this.backgroundFps = snapshot.backgroundFps;
+        this.relayEnabled = snapshot.relayEnabled;
+        this.relayUrl = snapshot.relayUrl;
+        this.relayToken = snapshot.relayToken;
+        this.relayName = snapshot.relayName;
+    }
+
+    public synchronized boolean hasRelayChanged(BeaconConfig other) {
+        if (other == null) {
+            return false;
+        }
+        return this.relayEnabled != other.relayEnabled
+                || !Objects.equals(this.relayUrl, other.relayUrl)
+                || !Objects.equals(this.relayToken, other.relayToken)
+                || !Objects.equals(this.relayName, other.relayName);
     }
 
     public JsonObject toJson() {
@@ -315,6 +380,10 @@ public final class BeaconConfig {
         obj.addProperty("noHostMouseGrab", noHostMouseGrab);
         obj.addProperty("runInBackground", runInBackground);
         obj.addProperty("backgroundFps", backgroundFps);
+        obj.addProperty("relayEnabled", relayEnabled);
+        obj.addProperty("relayUrl", relayUrl);
+        obj.addProperty("relayToken", relayToken);
+        obj.addProperty("relayName", relayName);
         return obj;
     }
 
@@ -407,6 +476,33 @@ public final class BeaconConfig {
 
     public int getBackgroundFps() {
         return backgroundFps;
+    }
+
+    public boolean isRelayEnabled() {
+        return relayEnabled;
+    }
+
+    public String getRelayUrl() {
+        return relayUrl;
+    }
+
+    public String getRelayToken() {
+        return relayToken;
+    }
+
+    public String getRelayName() {
+        return relayName;
+    }
+
+    public static String normalizeRelayUrl(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     private static String readString(JsonObject obj, String key, String fallback) {

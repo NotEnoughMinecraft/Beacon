@@ -5,6 +5,7 @@ import dev.akkariin.beacon.compat.BeaconBaseScreen;
 import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.ipc.IpcServer;
+import dev.akkariin.beacon.ipc.RelayClient;
 import dev.akkariin.beacon.service.ui.BeaconKeyMappings;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -87,7 +88,12 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
     private boolean draftNoHostMouseGrab;
     private boolean draftRunInBackground;
     private String draftBackgroundFps;
+    private boolean draftRelayEnabled;
+    private String draftRelayUrl;
+    private String draftRelayToken;
+    private String draftRelayName;
     private boolean tokenRevealed = false;
+    private boolean relayTokenRevealed = false;
     private boolean draftInitialized = false;
 
     // Validation & status feedback
@@ -122,12 +128,19 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
     private EditBox ttlBox;
     private EditBox timeoutBox;
     private EditBox bgFpsBox;
+    private EditBox relayUrlBox;
+    private EditBox relayTokenBox;
+    private EditBox relayNameBox;
     private OreWidgets.OreToggle authToggle;
     private OreWidgets.OreToggle noHostGrabToggle;
     private OreWidgets.OreToggle runInBgToggle;
     private OreWidgets.OreToggle autoTestToggle;
     private OreWidgets.OreToggle autoTestExitToggle;
+    private OreWidgets.OreToggle relayEnabledToggle;
     private OreWidgets.OreButton revealBtn;
+    private OreWidgets.OreButton relayRevealBtn;
+    private OreWidgets.OreButton relayPairBtn;
+    private OreWidgets.OreButton relayRevokeBtn;
     private OreWidgets.OreKeyBadge abortKeyBadge;
 
     private OreWidgets.OreButton defaultsBtn;
@@ -199,6 +212,10 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         this.draftNoHostMouseGrab = cfg.isNoHostMouseGrab();
         this.draftRunInBackground = cfg.isRunInBackground();
         this.draftBackgroundFps = String.valueOf(cfg.getBackgroundFps());
+        this.draftRelayEnabled = cfg.isRelayEnabled();
+        this.draftRelayUrl = cfg.getRelayUrl();
+        this.draftRelayToken = cfg.getRelayToken();
+        this.draftRelayName = cfg.getRelayName();
         this.draftInitialized = true;
         refreshDirtyAndValidation(false);
     }
@@ -321,12 +338,89 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 this::isPointerInBody
         );
 
-        // Build clean 3-section architectural sheet
+        this.relayEnabledToggle = new OreWidgets.OreToggle(
+                0, 0, Component.translatable("beacon.config.relay_enabled"), draftRelayEnabled,
+                val -> {
+                    this.draftRelayEnabled = val;
+                    refreshDirtyAndValidation(true);
+                },
+                this::isPointerInBody
+        );
+        this.relayUrlBox = createEditBox("beacon.config.relay_url", wideInputW, draftRelayUrl, 256, "https://relay.example.com", val -> {
+            this.draftRelayUrl = val;
+            refreshDirtyAndValidation(true);
+        });
+        this.relayTokenBox = createEditBox("beacon.config.relay_token", tokenInputW, draftRelayToken, 256, "", val -> {
+            this.draftRelayToken = val;
+            refreshDirtyAndValidation(true);
+        });
+        this.relayTokenBox.addFormatter((str, firstIdx) -> relayTokenRevealed
+                ? FormattedCharSequence.forward(str, Style.EMPTY)
+                : FormattedCharSequence.forward("*".repeat(str.length()), Style.EMPTY));
+        this.relayRevealBtn = new OreWidgets.OreButton(
+                0, 0, 36, 18,
+                revealLabel(relayTokenRevealed),
+                OreWidgets.ButtonVariant.SECONDARY,
+                () -> {
+                    if (!isPointerInBody()) {
+                        return;
+                    }
+                    this.relayTokenRevealed = !this.relayTokenRevealed;
+                    this.relayRevealBtn.setMessage(revealLabel(relayTokenRevealed));
+                }
+        );
+        this.relayNameBox = createEditBox("beacon.config.relay_name", wideInputW, draftRelayName, 64, "Beacon", val -> {
+            this.draftRelayName = val;
+            refreshDirtyAndValidation(true);
+        });
+        this.relayPairBtn = new OreWidgets.OreButton(
+                0, 0, 48, 18,
+                Component.translatable("beacon.config.relay_pair"),
+                OreWidgets.ButtonVariant.SECONDARY,
+                () -> {
+                    if (!isPointerInBody()) return;
+                    RelayClient relay = beaconClient.getRelayClient();
+                    if (relay == null) return;
+                    relay.requestNewPairCodeAsync(res -> this.minecraft.execute(() -> {
+                        if (res.ok()) {
+                            setStatus(StatusKind.SAVED, Component.translatable("beacon.config.relay_pair_code", res.pairCode()).getString());
+                        } else {
+                            setStatus(StatusKind.ERROR, res.error() != null ? res.error() : "Pair failed");
+                        }
+                    }));
+                }
+        );
+        this.relayRevokeBtn = new OreWidgets.OreButton(
+                0, 0, 52, 18,
+                Component.translatable("beacon.config.relay_revoke"),
+                OreWidgets.ButtonVariant.SECONDARY,
+                () -> {
+                    if (!isPointerInBody()) return;
+                    RelayClient relay = beaconClient.getRelayClient();
+                    if (relay == null) return;
+                    relay.revokeTokensAsync(res -> this.minecraft.execute(() -> {
+                        if (res.ok()) {
+                            setStatus(StatusKind.SAVED, Component.translatable("beacon.config.relay_revoked", res.revoked()).getString());
+                        } else {
+                            setStatus(StatusKind.ERROR, res.error() != null ? res.error() : "Revoke failed");
+                        }
+                    }));
+                }
+        );
+
+        // Build clean multi-section architectural sheet
         addSection("beacon.config.section.ipc");
         addRow("host", "beacon.config.host", "beacon.config.host.hint", hostBox, null, true);
         addRow("port", "beacon.config.port", "beacon.config.port.hint", portBox, null, true);
         addRow("auth", "beacon.config.auth", "beacon.config.auth.hint", authToggle, null, false);
         addRow("token", "beacon.config.token", "beacon.config.token.hint", tokenBox, revealBtn, true);
+
+        addSection("beacon.config.section.relay");
+        addRow("relayEnabled", "beacon.config.relay_enabled", "beacon.config.relay_enabled.hint", relayEnabledToggle, null, false);
+        addRow("relayUrl", "beacon.config.relay_url", "beacon.config.relay_url.hint", relayUrlBox, null, true);
+        addRow("relayToken", "beacon.config.relay_token", "beacon.config.relay_token.hint", relayTokenBox, relayRevealBtn, true);
+        addRow("relayName", "beacon.config.relay_name", "beacon.config.relay_name.hint", relayNameBox, null, true);
+        addRow("relayActions", "beacon.config.relay_actions", "beacon.config.relay_actions.hint", relayPairBtn, relayRevokeBtn, false);
 
         addSection("beacon.config.section.safety");
         addRow("abortKey", "beacon.config.abort_key", "beacon.config.abort_key.hint", abortKeyBadge, null, false);
@@ -437,7 +531,11 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
     }
 
     private Component revealLabel() {
-        return Component.translatable(tokenRevealed ? "beacon.config.hide" : "beacon.config.show");
+        return revealLabel(tokenRevealed);
+    }
+
+    private Component revealLabel(boolean revealed) {
+        return Component.translatable(revealed ? "beacon.config.hide" : "beacon.config.show");
     }
 
     private boolean isPointerInBody() {
@@ -522,7 +620,11 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 || draftAutoTestExit != current.isAutoTestExitEnabled()
                 || draftNoHostMouseGrab != current.isNoHostMouseGrab()
                 || draftRunInBackground != current.isRunInBackground()
-                || !Objects.equals(safeTrim(draftBackgroundFps), String.valueOf(current.getBackgroundFps()));
+                || !Objects.equals(safeTrim(draftBackgroundFps), String.valueOf(current.getBackgroundFps()))
+                || draftRelayEnabled != current.isRelayEnabled()
+                || !Objects.equals(BeaconConfig.normalizeRelayUrl(draftRelayUrl), current.getRelayUrl())
+                || !Objects.equals(safeTrim(draftRelayToken), current.getRelayToken())
+                || !Objects.equals(safeTrim(draftRelayName), current.getRelayName());
     }
 
     private BeaconConfig parseDraftOrSetError() {
@@ -590,6 +692,21 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
             return null;
         }
 
+        String relayUrl = BeaconConfig.normalizeRelayUrl(draftRelayUrl);
+        String relayToken = safeTrim(draftRelayToken);
+        if (draftRelayEnabled) {
+            if (!RelayClient.isValidRelayUrl(relayUrl)) {
+                this.invalidFieldId = "relayUrl";
+                setStatus(StatusKind.ERROR, Component.translatable("beacon.config.error.relay_url").getString());
+                return null;
+            }
+            if (relayToken.isEmpty()) {
+                this.invalidFieldId = "relayToken";
+                setStatus(StatusKind.ERROR, Component.translatable("beacon.config.error.relay_token").getString());
+                return null;
+            }
+        }
+
         this.invalidFieldId = null;
         return new BeaconConfig(
                 host,
@@ -603,7 +720,11 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 draftAutoTestExit,
                 draftNoHostMouseGrab,
                 draftRunInBackground,
-                bgFps
+                bgFps,
+                draftRelayEnabled,
+                relayUrl,
+                relayToken,
+                safeTrim(draftRelayName)
         );
     }
 
@@ -649,6 +770,10 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         this.draftNoHostMouseGrab = defaults.isNoHostMouseGrab();
         this.draftRunInBackground = defaults.isRunInBackground();
         this.draftBackgroundFps = String.valueOf(defaults.getBackgroundFps());
+        this.draftRelayEnabled = defaults.isRelayEnabled();
+        this.draftRelayUrl = defaults.getRelayUrl();
+        this.draftRelayToken = defaults.getRelayToken();
+        this.draftRelayName = defaults.getRelayName();
 
         if (hostBox != null) hostBox.setValue(draftHost);
         if (portBox != null) portBox.setValue(draftPort);
@@ -656,11 +781,15 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         if (ttlBox != null) ttlBox.setValue(draftSessionTtl);
         if (timeoutBox != null) timeoutBox.setValue(draftRpcTimeout);
         if (bgFpsBox != null) bgFpsBox.setValue(draftBackgroundFps);
+        if (relayUrlBox != null) relayUrlBox.setValue(draftRelayUrl);
+        if (relayTokenBox != null) relayTokenBox.setValue(draftRelayToken);
+        if (relayNameBox != null) relayNameBox.setValue(draftRelayName);
         if (authToggle != null) authToggle.setValue(draftAuthEnabled, true);
         if (noHostGrabToggle != null) noHostGrabToggle.setValue(draftNoHostMouseGrab, true);
         if (runInBgToggle != null) runInBgToggle.setValue(draftRunInBackground, true);
         if (autoTestToggle != null) autoTestToggle.setValue(draftAutoTest, true);
         if (autoTestExitToggle != null) autoTestExitToggle.setValue(draftAutoTestExit, true);
+        if (relayEnabledToggle != null) relayEnabledToggle.setValue(draftRelayEnabled, true);
         refreshDirtyAndValidation(true);
     }
 
@@ -833,8 +962,23 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
 
                     graphics.text(this.font, BeaconUiTheme.clip(this.font, e.label.getString(), labelMaxW),
                             bodyLeft, cursorY + 5, BeaconUiTheme.TEXT_PRIMARY, true);
-                    if (e.hint != null) {
-                        graphics.text(this.font, BeaconUiTheme.clip(this.font, e.hint.getString(), labelMaxW),
+                    String hintStr = e.hint != null ? e.hint.getString() : null;
+                    if ("relayActions".equals(e.fieldId)) {
+                        RelayClient relay = beaconClient.getRelayClient();
+                        if (relay != null) {
+                            RelayClient.Status st = relay.getStatus();
+                            if (st.hasActivePairCode()) {
+                                long left = Math.max(0L, (st.pairExpiresAtMs() - System.currentTimeMillis()) / 1000L);
+                                hintStr = Component.translatable("beacon.config.relay_pair_status", st.pairCode(), left).getString();
+                            } else if (st.state() == RelayClient.State.ERROR && !st.lastError().isBlank()) {
+                                hintStr = st.lastError();
+                            } else {
+                                hintStr = st.state().name();
+                            }
+                        }
+                    }
+                    if (hintStr != null) {
+                        graphics.text(this.font, BeaconUiTheme.clip(this.font, hintStr, labelMaxW),
                                 bodyLeft, cursorY + 16, BeaconUiTheme.TEXT_SECONDARY, false);
                     }
 

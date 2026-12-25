@@ -148,6 +148,37 @@ class BeaconConfigTest {
         assertFalse(clamped.getToken().isBlank());
     }
 
+    @Test
+    void persistsAndDiffsRelaySettings() throws Exception {
+        BeaconConfig cfg = new BeaconConfig(
+                "127.0.0.1", 25580, "tok", true, "F8", 15_000L, 10_000L,
+                false, false, true, true, 0,
+                true, "https://relay.example.com///", "  srv-secret  ", " Alice "
+        );
+        assertTrue(cfg.isRelayEnabled());
+        assertEquals("https://relay.example.com", cfg.getRelayUrl());
+        assertEquals("srv-secret", cfg.getRelayToken());
+        assertEquals("Alice", cfg.getRelayName());
+        cfg.save(tempDir);
+
+        BeaconConfig loaded = BeaconConfig.load(tempDir);
+        assertTrue(loaded.isRelayEnabled());
+        assertEquals("https://relay.example.com", loaded.getRelayUrl());
+        assertEquals("srv-secret", loaded.getRelayToken());
+        assertEquals("Alice", loaded.getRelayName());
+        assertFalse(cfg.hasRelayChanged(loaded));
+
+        BeaconConfig changed = new BeaconConfig(
+                "127.0.0.1", 25580, "tok", true, "F8", 15_000L, 10_000L,
+                false, false, true, true, 0,
+                true, "https://relay2.example.com", "srv-secret", "Alice"
+        );
+        assertTrue(cfg.hasRelayChanged(changed));
+        BeaconConfig.ApplyResult diff = loaded.applyFrom(changed);
+        assertFalse(diff.bindChanged());
+        assertEquals("https://relay2.example.com", loaded.getRelayUrl());
+    }
+
     private static void restoreProp(String key, String value) {
         if (value == null) {
             System.clearProperty(key);

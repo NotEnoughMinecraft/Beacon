@@ -19,6 +19,6 @@
 
 - [快速开始](docs/quickstart.md) — 支持版本、构建与测试、MCP Bridge 接入、`config/beacon.json`、安全控制与 `-javaagent`
 - [架构概览](docs/architecture.md) — 目录分层、多版本兼容矩阵、IPC/线程模型与 R5 安全状态机
-- [MCP 工具与资源参考](docs/tools.md) — 43 个 MCP 工具、7 个 `beacon://*` 资源与错误码
+- [MCP 工具与资源参考](docs/tools.md) — 44 个 MCP 工具、7 个 `beacon://*` 资源与错误码
 - [PTC 与表达式系统指南](.agents/skills/beacon/references/ptc-and-expressions.md) — `beacon_observe`、`beacon_wait_until`、`beacon_eval`、`beacon_run` 与隔离边界
 - [AGENTS.md](AGENTS.md) — 面向 AI Agent 的极简工作流约定（场景检查清单见 `.agents/skills/`）
