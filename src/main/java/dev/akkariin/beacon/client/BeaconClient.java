@@ -193,7 +193,10 @@ public final class BeaconClient implements ClientModInitializer {
                         }
                     });
                 },
-                () -> minecraft.getUser() != null ? minecraft.getUser().getName() : "Beacon",
+                () -> {
+                    IpcServer current = this.ipcServer;
+                    return current != null ? current.resolveDisplayName() : resolveFallbackDisplayName(minecraft);
+                },
                 resolveModVersion(),
                 BeaconMod.MINECRAFT_VERSION
         );
@@ -332,7 +335,18 @@ public final class BeaconClient implements ClientModInitializer {
                 BeaconMod.MINECRAFT_VERSION
         );
         server.setHealthSnapshotSupplier(() -> readHealthSnapshot(minecraft));
+        server.setDisplayNameSupplier(() -> resolveFallbackDisplayName(minecraft));
         return server;
+    }
+
+    private static String resolveFallbackDisplayName(Minecraft minecraft) {
+        if (minecraft != null && minecraft.getUser() != null) {
+            String name = BeaconConfig.sanitizeDisplayName(minecraft.getUser().getName());
+            if (!name.isEmpty()) {
+                return name;
+            }
+        }
+        return "Beacon";
     }
 
     public SafetyController getSafetyController() {

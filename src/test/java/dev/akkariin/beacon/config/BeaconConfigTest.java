@@ -179,6 +179,44 @@ class BeaconConfigTest {
         assertEquals("https://relay2.example.com", loaded.getRelayUrl());
     }
 
+    @Test
+    void persistsSanitizesAndDiffsDisplayName() throws Exception {
+        BeaconConfig cfg = new BeaconConfig(
+                "127.0.0.1", 25580, "tok", true, "F8", 15_000L, 10_000L,
+                false, false, true, true, 0,
+                false, "", "", "", " §aSurvival\nMain "
+        );
+        assertEquals("aSurvivalMain", cfg.getDisplayName());
+        cfg.save(tempDir);
+
+        BeaconConfig loaded = BeaconConfig.load(tempDir);
+        assertEquals("aSurvivalMain", loaded.getDisplayName());
+
+        BeaconConfig renamed = new BeaconConfig(
+                "127.0.0.1", 25580, "tok", true, "F8", 15_000L, 10_000L,
+                false, false, true, true, 0,
+                false, "", "", "", "Creative Lab"
+        );
+        assertTrue(loaded.hasRelayChanged(renamed));
+        BeaconConfig.ApplyResult diff = loaded.applyFrom(renamed);
+        assertFalse(diff.bindChanged());
+        assertTrue(diff.runtimeChanged());
+        assertEquals("Creative Lab", loaded.getDisplayName());
+
+        // When relayName is explicitly pinned, changing displayName does not mark relay as changed
+        BeaconConfig pinnedRelay1 = new BeaconConfig(
+                "127.0.0.1", 25580, "tok", true, "F8", 15_000L, 10_000L,
+                false, false, true, true, 0,
+                true, "https://relay.example.com", "srv", "PinnedName", "Name A"
+        );
+        BeaconConfig pinnedRelay2 = new BeaconConfig(
+                "127.0.0.1", 25580, "tok", true, "F8", 15_000L, 10_000L,
+                false, false, true, true, 0,
+                true, "https://relay.example.com", "srv", "PinnedName", "Name B"
+        );
+        assertFalse(pinnedRelay1.hasRelayChanged(pinnedRelay2));
+    }
+
     private static void restoreProp(String key, String value) {
         if (value == null) {
             System.clearProperty(key);

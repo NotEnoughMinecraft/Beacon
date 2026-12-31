@@ -24,6 +24,8 @@
   "beacon.config.subtitle": "配置",
   "beacon.config.pill.stopped": "已停止",
   "beacon.config.section.ipc": "IPC 服务",
+  "beacon.config.display_name": "实例名称",
+  "beacon.config.display_name.hint": "多实例时向 AI 展示的区分名称",
   "beacon.config.section.safety": "安全与超时",
   "beacon.config.section.automation": "自主游玩控制",
   "beacon.config.section.testing": "自动化测试",

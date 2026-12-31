@@ -20,6 +20,7 @@ const SAMPLE_PNG_BUFFER = Buffer.from(
 );
 
 const EXPECTED_TOOLS = [
+  "beacon_list_instances",
   "beacon_health",
   "beacon_get_player",
   "beacon_get_world",
@@ -175,6 +176,7 @@ class MockIpcServer {
   }
 
   async close() {
+    this.server.closeAllConnections?.();
     await new Promise((resolve) => this.server.close(resolve));
   }
 }
@@ -282,11 +284,12 @@ describe("Beacon MCP Bridge E2E", () => {
   let tempDir;
 
   beforeEach(async () => {
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "beacon-mcp-test-"));
+    const rawTemp = await fs.mkdtemp(path.join(os.tmpdir(), "beacon-mcp-test-"));
+    tempDir = await fs.realpath(rawTemp);
   });
 
   afterEach(async () => {
-    await fs.rm(tempDir, { recursive: true, force: true });
+    await fs.rm(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
 
   it("supports initialize (2025-03-26 & 2024-11-05), Content-Length framing, ping, tools/list, and resources/list", async () => {
@@ -329,10 +332,20 @@ describe("Beacon MCP Bridge E2E", () => {
       for (const expected of EXPECTED_TOOLS) {
         assert.ok(names.includes(expected), `Missing tool ${expected}`);
       }
+      for (const tool of toolsRes.result.tools) {
+        const hasInstanceIdProp = Boolean(tool.inputSchema?.properties?.instanceId);
+        if (tool.name === "beacon_list_instances" || tool.name === "beacon_read_skill") {
+          assert.equal(hasInstanceIdProp, false, `${tool.name} should not expose instanceId`);
+        } else {
+          assert.equal(hasInstanceIdProp, true, `${tool.name} must expose optional instanceId`);
+          assert.equal(tool.inputSchema?.required?.includes("instanceId") ?? false, false);
+        }
+      }
 
       const resourcesRes = await client.request("resources/list");
       const uris = resourcesRes.result.resources.map((r) => r.uri);
       assert.deepEqual(uris, [
+        "beacon://instances",
         "beacon://status",
         "beacon://logs/latest",
         "beacon://packets/recent",
@@ -517,8 +530,9 @@ describe("Beacon MCP Bridge E2E", () => {
       assert.equal(healthJson.bridge.ipcUrl, url);
       assert.equal(typeof healthJson.bridge.latencyMs, "number");
 
-      // 2. All 6 MCP resources
+      // 2. All 8 MCP resources
       for (const uri of [
+        "beacon://instances",
         "beacon://status",
         "beacon://logs/latest",
         "beacon://packets/recent",
@@ -964,8 +978,18 @@ describe("Beacon MCP Bridge E2E", () => {
     await fs.mkdir(workspaceDir, { recursive: true });
     await fs.mkdir(outsideDir, { recursive: true });
 
-    await fs.symlink(outsideDir, path.join(workspaceDir, "escape_link"));
-    await fs.symlink(path.join(outsideDir, "dangling.png"), path.join(workspaceDir, "dangling_link.png"));
+    await fs.symlink(outsideDir, path.join(workspaceDir, "escape_link"), process.platform === "win32" ? "junction" : "dir");
+    let createdDanglingFileSymlink = false;
+    try {
+      await fs.symlink(path.join(outsideDir, "dangling.png"), path.join(workspaceDir, "dangling_link.png"));
+      createdDanglingFileSymlink = true;
+    } catch (err) {
+      if (process.platform === "win32" && err?.code === "EPERM") {
+        // File symlinks require admin or Developer Mode on Windows; directory junction above still verifies traversal blocking.
+      } else {
+        throw err;
+      }
+    }
 
     const logContent = "line1\n";
     const mockServer = new MockIpcServer({
@@ -1033,13 +1057,15 @@ describe("Beacon MCP Bridge E2E", () => {
       assert.equal(JSON.parse(symShot.result.content[0].text).code, "INVALID_PARAMS");
       await assert.rejects(fs.stat(path.join(outsideDir, "out.png")), { code: "ENOENT" });
 
-      const danglingShot = await client.request("tools/call", {
-        name: "beacon_screenshot",
-        arguments: { savePath: "dangling_link.png" }
-      });
-      assert.equal(danglingShot.result.isError, true);
-      assert.equal(JSON.parse(danglingShot.result.content[0].text).code, "INVALID_PARAMS");
-      await assert.rejects(fs.stat(path.join(outsideDir, "dangling.png")), { code: "ENOENT" });
+      if (createdDanglingFileSymlink) {
+        const danglingShot = await client.request("tools/call", {
+          name: "beacon_screenshot",
+          arguments: { savePath: "dangling_link.png" }
+        });
+        assert.equal(danglingShot.result.isError, true);
+        assert.equal(JSON.parse(danglingShot.result.content[0].text).code, "INVALID_PARAMS");
+        await assert.rejects(fs.stat(path.join(outsideDir, "dangling.png")), { code: "ENOENT" });
+      }
 
       // 3. Symlink escape rejection on beacon_logs_copy
       const symLogs = await client.request("tools/call", {
@@ -1799,6 +1825,248 @@ describe("Beacon MCP Bridge E2E", () => {
     } finally {
       await client.close();
       await mockServer.close();
+    }
+  });
+
+  it("supports multiple work dirs, keep-alive probing, displayName disambiguation, and pinned PTC instanceId rules", async () => {
+    const runDirA = path.join(tempDir, "inst-a");
+    const runDirB = path.join(tempDir, "inst-b");
+    const cfgA = path.join(runDirA, "config");
+    const cfgB = path.join(runDirB, "config");
+    await fs.mkdir(cfgA, { recursive: true });
+    await fs.mkdir(cfgB, { recursive: true });
+
+    const rpcLogA = [];
+    const rpcLogB = [];
+    let displayNameA = "Survival Realm";
+    let displayNameB = "Creative Sandbox";
+
+    const makeHandler = (label, log, getName) => (method, params) => {
+      if (method === "GET /health") {
+        return {
+          ok: true,
+          modId: "beacon",
+          modVersion: "1.0.0",
+          minecraftVersion: label === "A" ? "26.4" : "26.3",
+          displayName: getName(),
+          pid: label === "A" ? 1001 : 1002,
+          inWorld: true,
+          currentScreen: null,
+          safety: { state: "IDLE", aborted: false, inputBlocked: false }
+        };
+      }
+      log.push({ method, params });
+      if (method === "beacon/player/get") {
+        return { ok: true, result: { name: label, displayName: getName(), pos: { x: label === "A" ? 10 : 20, y: 64, z: 0 } } };
+      }
+      if (method === "beacon/observe") {
+        return { ok: true, result: { inWorld: true, player: { name: label, displayName: getName() } } };
+      }
+      if (method === "beacon/safety/session") {
+        return {
+          ok: true,
+          result: {
+            state: params.action === "end" ? "IDLE" : "ACTIVE_CONTROL",
+            aborted: false,
+            activeSessionId: params.action === "end" ? null : `sess-${label}`
+          }
+        };
+      }
+      if (method === "beacon/player/control") {
+        return { ok: true, result: { ok: true, target: label, action: params.action } };
+      }
+      if (method === "beacon/runtime/set") {
+        return { ok: true, result: { released: true, target: label } };
+      }
+      return undefined;
+    };
+
+    const serverA = new MockIpcServer({ token: "tok-a", handler: makeHandler("A", rpcLogA, () => displayNameA) });
+    const serverB = new MockIpcServer({ token: "tok-b", handler: makeHandler("B", rpcLogB, () => displayNameB) });
+    await serverA.start();
+
+    // Write only instance A's runtime file initially; B starts offline
+    await fs.writeFile(
+      path.join(cfgA, "beacon-runtime.json"),
+      JSON.stringify({ host: "127.0.0.1", port: serverA.port, token: "tok-a", authEnabled: true, displayName: displayNameA })
+    );
+
+    const client = new McpStdioClient({
+      cwd: tempDir,
+      args: [
+        "--instance", `alpha=${runDirA}`,
+        "--instance", `beta=${runDirB}`,
+        "--probe-interval-ms", "500"
+      ]
+    });
+
+    try {
+      await client.request("initialize", { protocolVersion: "2025-03-26" });
+
+      // 1. beacon_list_instances shows both instances (A online, B offline) with display names
+      const list1 = await client.request("tools/call", { name: "beacon_list_instances", arguments: {} });
+      assert.equal(list1.result.isError, false);
+      const list1Json = JSON.parse(list1.result.content[0].text);
+      assert.equal(list1Json.count, 2);
+      assert.equal(list1Json.multipleRegistered, true);
+      const alpha1 = list1Json.instances.find((i) => i.instanceId === "alpha");
+      const beta1 = list1Json.instances.find((i) => i.instanceId === "beta");
+      assert.equal(alpha1.online, true);
+      assert.equal(alpha1.displayName, "Survival Realm");
+      assert.equal(beta1.online, false);
+      assert.equal(beta1.status, "offline");
+
+      // 2. Calling offline B explicitly fails with BRIDGE_MOD_UNREACHABLE (must NOT hit A!)
+      const callOfflineB = await client.request("tools/call", {
+        name: "beacon_get_player",
+        arguments: { instanceId: "beta" }
+      });
+      assert.equal(callOfflineB.result.isError, true);
+      const offErr = JSON.parse(callOfflineB.result.content[0].text);
+      assert.equal(offErr.code, "BRIDGE_MOD_UNREACHABLE");
+      assert.equal(offErr.details.instanceId, "beta");
+      assert.equal(rpcLogA.length, 0);
+
+      // 3. Even while only A is online, omitting/emptying/nulling instanceId is FORBIDDEN and returns displayNames
+      for (const badArgs of [{}, { instanceId: "" }, { instanceId: "   " }, { instanceId: null }]) {
+        const missing = await client.request("tools/call", { name: "beacon_get_player", arguments: badArgs });
+        assert.equal(missing.result.isError, true);
+        const errPayload = JSON.parse(missing.result.content[0].text);
+        assert.equal(errPayload.code, "INSTANCE_REQUIRED");
+        assert.match(errPayload.message, /Survival Realm/);
+        assert.ok(errPayload.details.instances.some((i) => i.instanceId === "alpha" && i.displayName === "Survival Realm"));
+        assert.ok(errPayload.details.instances.some((i) => i.instanceId === "beta"));
+      }
+
+      // 4. Unknown instanceId returns INSTANCE_NOT_FOUND with displayNames
+      const unknown = await client.request("tools/call", {
+        name: "beacon_get_player",
+        arguments: { instanceId: "gamma" }
+      });
+      assert.equal(unknown.result.isError, true);
+      const unknownErr = JSON.parse(unknown.result.content[0].text);
+      assert.equal(unknownErr.code, "INSTANCE_NOT_FOUND");
+      assert.match(unknownErr.message, /Survival Realm/);
+
+      // 5. beacon_read_skill and beacon://instances work with no instanceId even with 2 instances registered
+      const skillRes = await client.request("tools/call", { name: "beacon_read_skill", arguments: {} });
+      assert.equal(skillRes.result.isError, false);
+      const instResource = await client.request("resources/read", { uri: "beacon://instances" });
+      assert.equal(JSON.parse(instResource.result.contents[0].text).count, 2);
+      const statusResource = await client.request("resources/read", { uri: "beacon://status" });
+      assert.equal(statusResource.error.data.code, "INSTANCE_REQUIRED");
+
+      // 6. Start instance B later and rename A -> keep-alive probing picks up both automatically
+      await serverB.start();
+      displayNameA = "Survival Realm v2";
+      await fs.writeFile(
+        path.join(cfgB, "beacon-runtime.json"),
+        JSON.stringify({ host: "127.0.0.1", port: serverB.port, token: "tok-b", authEnabled: true, displayName: displayNameB })
+      );
+
+      let betaOnline = false;
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const cached = await client.request("tools/call", {
+          name: "beacon_list_instances",
+          arguments: { refresh: false }
+        });
+        const cachedJson = JSON.parse(cached.result.content[0].text);
+        const a = cachedJson.instances.find((i) => i.instanceId === "alpha");
+        const b = cachedJson.instances.find((i) => i.instanceId === "beta");
+        if (b?.online && b.displayName === "Creative Sandbox" && a?.displayName === "Survival Realm v2") {
+          betaOnline = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.equal(betaOnline, true, "Keep-alive probing should discover B coming online and A displayName update");
+
+      // 7. Explicit instanceId routes accurately and is NOT leaked into RPC params
+      rpcLogA.length = 0;
+      rpcLogB.length = 0;
+      const pA = await client.request("tools/call", { name: "beacon_get_player", arguments: { instanceId: "alpha" } });
+      const pB = await client.request("tools/call", { name: "beacon_get_player", arguments: { instanceId: "beta" } });
+      assert.equal(JSON.parse(pA.result.content[0].text).name, "A");
+      assert.equal(JSON.parse(pB.result.content[0].text).name, "B");
+      assert.equal("instanceId" in rpcLogA[0].params, false);
+      assert.equal("instanceId" in rpcLogB[0].params, false);
+
+      // 8. PTC (beacon_eval & beacon_run) require instanceId when 2 instances exist, pin all calls, and isolate state
+      const evalNoInst = await client.request("tools/call", { name: "beacon_eval", arguments: { expr: "1 + 1" } });
+      assert.equal(evalNoInst.result.isError, true);
+      assert.equal(JSON.parse(evalNoInst.result.content[0].text).code, "INSTANCE_REQUIRED");
+
+      rpcLogA.length = 0;
+      rpcLogB.length = 0;
+      const evalA = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { instanceId: "alpha", sources: ["player"], expr: "({ pre: player.name, direct: (await beacon.player()).name })" }
+      });
+      assert.equal(evalA.result.isError, false);
+      const evalAJson = JSON.parse(evalA.result.content[0].text);
+      assert.deepEqual(evalAJson.result, { pre: "A", direct: "A" });
+      assert.equal(evalAJson.stats.instanceId, "alpha");
+      assert.equal(evalAJson.stats.displayName, "Survival Realm v2");
+      assert.equal(rpcLogB.length, 0);
+
+      // State is isolated per instance across beacon_run calls
+      rpcLogA.length = 0;
+      rpcLogB.length = 0;
+      await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: { instanceId: "alpha", code: "state.tag = 'from-A'; await beacon.swing('main'); return state.tag;" }
+      });
+      const runB = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: { instanceId: "beta", code: "const prev = state.tag ?? 'EMPTY'; state.tag = 'from-B'; await beacon.swing('main'); return { prev, now: state.tag };" }
+      });
+      assert.equal(runB.result.isError, false);
+      assert.deepEqual(JSON.parse(runB.result.content[0].text).result, { prev: "EMPTY", now: "from-B" });
+      assert.ok(rpcLogA.some((r) => r.method === "beacon/safety/session" && r.params.action === "begin"));
+      assert.ok(rpcLogA.some((r) => r.method === "beacon/runtime/set" && r.params.releaseAllInputs === true));
+      assert.ok(rpcLogB.some((r) => r.method === "beacon/safety/session" && r.params.action === "begin"));
+      assert.ok(rpcLogB.some((r) => r.method === "beacon/runtime/set" && r.params.releaseAllInputs === true));
+
+      // 9. Tools inside PTC MUST reject instanceId (string, empty, null, undefined) and block beacon_list_instances
+      const ptcReject = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: {
+          instanceId: "alpha",
+          code: `
+            const out = {};
+            for (const [k, fn] of [
+              ["healthStr", () => beacon.health({ instanceId: "beta" })],
+              ["callEmpty", () => beacon.call("beacon_get_player", { instanceId: "" })],
+              ["callNull", () => beacon.call("beacon_get_player", { instanceId: null })],
+              ["callUndef", () => beacon.call("beacon_get_player", { instanceId: undefined })],
+              ["observeInst", () => beacon.observe({ instanceId: "alpha" })],
+              ["listInst", () => beacon.call("beacon_list_instances", {})]
+            ]) {
+              try {
+                await fn();
+                out[k] = "OK";
+              } catch (e) {
+                out[k] = e.code;
+              }
+            }
+            return out;
+          `
+        }
+      });
+      assert.equal(ptcReject.result.isError, false);
+      assert.deepEqual(JSON.parse(ptcReject.result.content[0].text).result, {
+        healthStr: "INVALID_PARAMS",
+        callEmpty: "INVALID_PARAMS",
+        callNull: "INVALID_PARAMS",
+        callUndef: "INVALID_PARAMS",
+        observeInst: "INVALID_PARAMS",
+        listInst: "INVALID_PARAMS"
+      });
+    } finally {
+      await client.close();
+      await serverA.close();
+      await serverB.close();
     }
   });
 });

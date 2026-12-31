@@ -6,6 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { IpcRpcError, computeHttpTimeoutMs } from "./ipc-client.mjs";
+import { createSingleInstanceManager } from "./instance-manager.mjs";
 import { McpStdioServer } from "./mcp-server.mjs";
 import { createToolRegistry } from "./tools.mjs";
 import { createResourceRegistry } from "./resources.mjs";
@@ -169,12 +170,16 @@ export function startRelayServer({ configPath, log = (msg) => process.stderr.wri
     }
     session.pending.clear();
     const ipcClient = createRelayIpcClient(session, session.authEpoch);
+    const instanceManager = createSingleInstanceManager(ipcClient, {
+      instanceId: session.id,
+      displayName: session.name
+    });
     const toolRegistry = createToolRegistry({
       remote: true,
       skillsDir: getSkillsDir,
       allowPtc: () => config.allowRemotePtc
     });
-    session.mcpServer = new McpStdioServer({ ipcClient, toolRegistry, resourceRegistry });
+    session.mcpServer = new McpStdioServer({ instanceManager, toolRegistry, resourceRegistry });
   }
 
   function removeBeacon(beaconId, pollStatus = 204) {
@@ -222,6 +227,8 @@ export function startRelayServer({ configPath, log = (msg) => process.stderr.wri
 
   function createRelayIpcClient(session, epoch) {
     const metaBase = () => ({
+      instanceId: session.id,
+      displayName: session.name,
       ipcUrl: `relay://${session.id}`,
       targetSource: "relay",
       runtimeFile: null,
@@ -1191,7 +1198,12 @@ function renderAuthorizeForm(params, clientName, errorMsg) {
     `<button type="submit">Authorize</button></form>`;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  const entry = path.resolve(process.argv[1]);
+  const self = path.resolve(fileURLToPath(import.meta.url));
+  return process.platform === "win32" ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+})();
 if (isMain) {
   const args = process.argv.slice(2);
   let configPath;

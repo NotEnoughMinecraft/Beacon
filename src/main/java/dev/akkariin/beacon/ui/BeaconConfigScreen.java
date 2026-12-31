@@ -77,6 +77,7 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
     private final BeaconClient beaconClient;
 
     // Draft form state (retained across resize / KeyBindsScreen round-trips)
+    private String draftDisplayName;
     private String draftHost;
     private String draftPort;
     private String draftToken;
@@ -122,6 +123,7 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
 
     // Entries & persistent controls
     private final List<Entry> entries = new ArrayList<>();
+    private EditBox displayNameBox;
     private EditBox hostBox;
     private EditBox portBox;
     private EditBox tokenBox;
@@ -201,6 +203,7 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
     }
 
     private void loadDraftFrom(BeaconConfig cfg) {
+        this.draftDisplayName = cfg.getDisplayName();
         this.draftHost = cfg.getHost();
         this.draftPort = String.valueOf(cfg.getPort());
         this.draftToken = cfg.getConfiguredToken();
@@ -245,6 +248,10 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         int numInputW = 76;
         int tokenInputW = Math.max(82, wideInputW - 40);
 
+        this.displayNameBox = createEditBox("beacon.config.display_name", wideInputW, draftDisplayName, 64, "Beacon", val -> {
+            this.draftDisplayName = val;
+            refreshDirtyAndValidation(true);
+        });
         this.hostBox = createEditBox("beacon.config.host", wideInputW, draftHost, 128, "127.0.0.1", val -> {
             this.draftHost = val;
             refreshDirtyAndValidation(true);
@@ -410,6 +417,7 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
 
         // Build clean multi-section architectural sheet
         addSection("beacon.config.section.ipc");
+        addRow("displayName", "beacon.config.display_name", "beacon.config.display_name.hint", displayNameBox, null, true);
         addRow("host", "beacon.config.host", "beacon.config.host.hint", hostBox, null, true);
         addRow("port", "beacon.config.port", "beacon.config.port.hint", portBox, null, true);
         addRow("auth", "beacon.config.auth", "beacon.config.auth.hint", authToggle, null, false);
@@ -610,7 +618,8 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         if (current == null) {
             return false;
         }
-        return !Objects.equals(safeTrim(draftHost), current.getHost())
+        return !Objects.equals(BeaconConfig.sanitizeDisplayName(draftDisplayName), current.getDisplayName())
+                || !Objects.equals(safeTrim(draftHost), current.getHost())
                 || !Objects.equals(safeTrim(draftPort), String.valueOf(current.getPort()))
                 || !Objects.equals(safeTrim(draftToken), current.getConfiguredToken())
                 || draftAuthEnabled != current.isAuthEnabled()
@@ -724,7 +733,8 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
                 draftRelayEnabled,
                 relayUrl,
                 relayToken,
-                safeTrim(draftRelayName)
+                safeTrim(draftRelayName),
+                BeaconConfig.sanitizeDisplayName(draftDisplayName)
         );
     }
 
@@ -759,6 +769,7 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
 
     private void handleLoadDefaults() {
         BeaconConfig defaults = BeaconConfig.createDefault();
+        this.draftDisplayName = defaults.getDisplayName();
         this.draftHost = defaults.getHost();
         this.draftPort = String.valueOf(defaults.getPort());
         this.draftToken = "";
@@ -775,6 +786,7 @@ public final class BeaconConfigScreen extends BeaconBaseScreen {
         this.draftRelayToken = defaults.getRelayToken();
         this.draftRelayName = defaults.getRelayName();
 
+        if (displayNameBox != null) displayNameBox.setValue(draftDisplayName);
         if (hostBox != null) hostBox.setValue(draftHost);
         if (portBox != null) portBox.setValue(draftPort);
         if (tokenBox != null) tokenBox.setValue(draftToken);

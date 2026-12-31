@@ -43,6 +43,7 @@ public final class IpcServer implements AutoCloseable {
     private final long startedAtMs;
 
     private volatile Supplier<HealthSnapshot> healthSnapshotSupplier;
+    private volatile Supplier<String> displayNameSupplier;
     private HttpServer server;
     private ExecutorService executor;
     private volatile int boundPort = -1;
@@ -82,6 +83,29 @@ public final class IpcServer implements AutoCloseable {
         this.healthSnapshotSupplier = supplier;
     }
 
+    public void setDisplayNameSupplier(Supplier<String> supplier) {
+        this.displayNameSupplier = supplier;
+    }
+
+    public String resolveDisplayName() {
+        String configured = BeaconConfig.sanitizeDisplayName(config.getDisplayName());
+        if (!configured.isEmpty()) {
+            return configured;
+        }
+        Supplier<String> supplier = this.displayNameSupplier;
+        if (supplier != null) {
+            String supplied = BeaconConfig.sanitizeDisplayName(supplier.get());
+            if (!supplied.isEmpty()) {
+                return supplied;
+            }
+        }
+        String relayFallback = BeaconConfig.sanitizeDisplayName(config.getRelayName());
+        if (!relayFallback.isEmpty()) {
+            return relayFallback;
+        }
+        return "Beacon";
+    }
+
     public synchronized void start() throws IOException {
         if (started) {
             return;
@@ -100,7 +124,7 @@ public final class IpcServer implements AutoCloseable {
         this.started = true;
 
         if (discoveryFile != null) {
-            discoveryFile.write(config, boundPort, modVersion, minecraftVersion, startedAtMs);
+            discoveryFile.write(config, boundPort, modVersion, minecraftVersion, startedAtMs, resolveDisplayName());
         }
     }
 
@@ -149,7 +173,7 @@ public final class IpcServer implements AutoCloseable {
 
     public synchronized void refreshDiscoveryFile() throws IOException {
         if (started && discoveryFile != null && boundPort > 0) {
-            discoveryFile.write(config, boundPort, modVersion, minecraftVersion, startedAtMs);
+            discoveryFile.write(config, boundPort, modVersion, minecraftVersion, startedAtMs, resolveDisplayName());
         }
     }
 
@@ -159,6 +183,7 @@ public final class IpcServer implements AutoCloseable {
         obj.addProperty("modId", "beacon");
         obj.addProperty("modVersion", modVersion);
         obj.addProperty("minecraftVersion", minecraftVersion);
+        obj.addProperty("displayName", resolveDisplayName());
         obj.addProperty("pid", ProcessHandle.current().pid());
         obj.addProperty("uptimeMs", Math.max(0L, System.currentTimeMillis() - startedAtMs));
 

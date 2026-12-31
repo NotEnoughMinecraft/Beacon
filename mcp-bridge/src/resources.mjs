@@ -3,13 +3,34 @@ import { IpcRpcError } from "./ipc-client.mjs";
 export function createResourceRegistry() {
   const resources = [
     {
+      uri: "beacon://instances",
+      name: "Registered Beacon Instances",
+      description: "All registered Beacon Minecraft instances with their display names, instance IDs, online status, and safety summaries.",
+      mimeType: "application/json",
+      requiresInstance: false,
+      async read(instanceManager) {
+        const instances = typeof instanceManager.listInstances === "function"
+          ? await instanceManager.listInstances({ refresh: true })
+          : [];
+        return { count: instances.length, instances };
+      }
+    },
+    {
       uri: "beacon://status",
       name: "Beacon Mod & Safety Status",
       description: "Live Minecraft mod /health status, active screen, safety abort/inputBlocked state, and bridge connection metadata.",
       mimeType: "application/json",
-      async read(ipcClient) {
+      async read(ipcClient, targetMeta) {
         const { health, meta } = await ipcClient.getHealth();
-        return { ...health, bridge: meta };
+        if (targetMeta?.recordHealth) {
+          targetMeta.recordHealth(health, meta);
+        }
+        return {
+          ...health,
+          bridge: targetMeta?.getConnectionMetadata
+            ? { ...targetMeta.getConnectionMetadata(), latencyMs: meta.latencyMs }
+            : meta
+        };
       }
     },
     {
@@ -88,7 +109,7 @@ export function createResourceRegistry() {
     }));
   }
 
-  async function readResource(uri, ipcClient) {
+  async function readResource(uri, ipcClientOrManager) {
     if (typeof uri !== "string" || uri.length === 0) {
       throw new IpcRpcError("INVALID_PARAMS", "Missing required resource uri");
     }
@@ -96,7 +117,15 @@ export function createResourceRegistry() {
     if (!resource) {
       throw new IpcRpcError("METHOD_NOT_FOUND", `Unknown MCP resource URI: ${uri}`, { uri });
     }
-    const data = await resource.read(ipcClient);
+    let data;
+    if (resource.requiresInstance === false) {
+      data = await resource.read(ipcClientOrManager);
+    } else if (typeof ipcClientOrManager?.resolveInstanceFresh === "function") {
+      const target = await ipcClientOrManager.resolveInstanceFresh(undefined);
+      data = await resource.read(target.ipcClient, target);
+    } else {
+      data = await resource.read(ipcClientOrManager, null);
+    }
     return {
       contents: [
         {

@@ -81,9 +81,11 @@ public final class BeaconCommands {
                 ? "http://" + ipc.getHost() + ":" + ipc.getPort() + " (auth=" + config.isAuthEnabled() + ")"
                 : "stopped";
 
+        String instanceName = ipc != null ? ipc.resolveDisplayName() : config.getDisplayName();
         sendFeedback(source, Component.literal("[Beacon] ")
                 .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
-                .append(Component.literal("IPC: " + ipcText).withStyle(ChatFormatting.WHITE)));
+                .append(Component.literal((instanceName != null && !instanceName.isBlank() ? instanceName + " | " : "") + "IPC: " + ipcText)
+                        .withStyle(ChatFormatting.WHITE)));
 
         ChatFormatting stateColor = switch (snap.state()) {
             case IDLE -> ChatFormatting.GREEN;

@@ -45,6 +45,7 @@ export class IpcClient {
    * @param {string} [options.runtimeFile]
    * @param {string} [options.mcRunDir]
    * @param {number} [options.defaultBridgeTimeoutMs]
+   * @param {boolean} [options.fallbackToDefaultUrl]
    * @param {NodeJS.ProcessEnv} [options.env]
    */
   constructor(options = {}) {
@@ -57,6 +58,9 @@ export class IpcClient {
 
     this.runtimeFile = runtimeFileOpt
       ?? (mcRunDirOpt ? path.join(mcRunDirOpt, "config", "beacon-runtime.json") : null);
+    this.fallbackToDefaultUrl = options.fallbackToDefaultUrl !== undefined
+      ? Boolean(options.fallbackToDefaultUrl)
+      : !this.runtimeFile;
 
     const envTimeout = Number(env.BEACON_BRIDGE_TIMEOUT_MS);
     const optTimeout = Number(options.defaultBridgeTimeoutMs);
@@ -113,6 +117,15 @@ export class IpcClient {
         };
         return this.lastTarget;
       }
+      if (!this.fallbackToDefaultUrl) {
+        this.lastTarget = {
+          url: null,
+          token: this.explicitToken ?? null,
+          source: "runtime_file_missing",
+          runtimeFile: this.runtimeFile
+        };
+        return this.lastTarget;
+      }
     }
 
     this.lastTarget = {
@@ -142,8 +155,8 @@ export class IpcClient {
 
   getConnectionMetadata(target = this.lastTarget) {
     return {
-      ipcUrl: target?.url ?? this.defaultUrl,
-      targetSource: target?.source ?? "default",
+      ipcUrl: target?.url ?? (this.fallbackToDefaultUrl ? this.defaultUrl : null),
+      targetSource: target?.source ?? (this.fallbackToDefaultUrl ? "default" : "runtime_file_missing"),
       runtimeFile: target?.runtimeFile ?? null,
       authConfigured: Boolean(target?.token)
     };
@@ -154,7 +167,9 @@ export class IpcClient {
    */
   async getHealth(callOptions = {}) {
     const startedAt = Date.now();
-    const httpTimeoutMs = computeHttpTimeoutMs(this.defaultBridgeTimeoutMs, callOptions.rpcTimeoutMs);
+    const httpTimeoutMs = typeof callOptions.httpTimeoutMs === "number" && Number.isFinite(callOptions.httpTimeoutMs) && callOptions.httpTimeoutMs > 0
+      ? callOptions.httpTimeoutMs
+      : computeHttpTimeoutMs(this.defaultBridgeTimeoutMs, callOptions.rpcTimeoutMs);
     const { data, target } = await this.executeWithRuntimeReload("GET", "/health", null, httpTimeoutMs);
     const latencyMs = Date.now() - startedAt;
     return {
@@ -211,6 +226,13 @@ export class IpcClient {
 
   async executeWithRuntimeReload(httpMethod, routePath, bodyObj, httpTimeoutMs) {
     let target = await this.resolveTarget();
+    if (!target.url) {
+      throw new IpcRpcError(
+        "BRIDGE_MOD_UNREACHABLE",
+        `Beacon runtime discovery file not found or invalid at ${this.runtimeFile}`,
+        { runtimeFile: this.runtimeFile, causeCode: "RUNTIME_FILE_MISSING" }
+      );
+    }
     try {
       const data = await this.sendHttpRequest(target, httpMethod, routePath, bodyObj, httpTimeoutMs);
       return { data, target };
@@ -226,7 +248,7 @@ export class IpcClient {
       }
 
       const reloaded = await this.resolveTarget();
-      if (reloaded.url === target.url && reloaded.token === target.token) {
+      if (!reloaded.url || (reloaded.url === target.url && reloaded.token === target.token)) {
         throw err;
       }
       const data = await this.sendHttpRequest(reloaded, httpMethod, routePath, bodyObj, httpTimeoutMs);

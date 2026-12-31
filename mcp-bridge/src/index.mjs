@@ -1,12 +1,18 @@
 #!/usr/bin/env node
 
-import { IpcClient } from "./ipc-client.mjs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createInstanceManager, resolveInstanceConfigs, resolveProbeIntervalMs } from "./instance-manager.mjs";
 import { createToolRegistry } from "./tools.mjs";
 import { createResourceRegistry } from "./resources.mjs";
 import { McpStdioServer } from "./mcp-server.mjs";
 
 export function parseCliArgs(argv) {
-  const opts = {};
+  const opts = {
+    mcRunDirs: [],
+    runtimeFiles: [],
+    instances: []
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") {
@@ -22,13 +28,21 @@ export function parseCliArgs(argv) {
     } else if (arg.startsWith("--token=")) {
       opts.ipcToken = arg.slice("--token=".length);
     } else if (arg === "--runtime-file" && i + 1 < argv.length) {
-      opts.runtimeFile = argv[++i];
+      opts.runtimeFiles.push(argv[++i]);
     } else if (arg.startsWith("--runtime-file=")) {
-      opts.runtimeFile = arg.slice("--runtime-file=".length);
+      opts.runtimeFiles.push(arg.slice("--runtime-file=".length));
     } else if (arg === "--mc-run-dir" && i + 1 < argv.length) {
-      opts.mcRunDir = argv[++i];
+      opts.mcRunDirs.push(argv[++i]);
     } else if (arg.startsWith("--mc-run-dir=")) {
-      opts.mcRunDir = arg.slice("--mc-run-dir=".length);
+      opts.mcRunDirs.push(arg.slice("--mc-run-dir=".length));
+    } else if (arg === "--instance" && i + 1 < argv.length) {
+      opts.instances.push(argv[++i]);
+    } else if (arg.startsWith("--instance=")) {
+      opts.instances.push(arg.slice("--instance=".length));
+    } else if (arg === "--probe-interval-ms" && i + 1 < argv.length) {
+      opts.probeIntervalMs = Number(argv[++i]);
+    } else if (arg.startsWith("--probe-interval-ms=")) {
+      opts.probeIntervalMs = Number(arg.slice("--probe-interval-ms=".length));
     } else if (arg === "--timeout-ms" && i + 1 < argv.length) {
       opts.defaultBridgeTimeoutMs = Number(argv[++i]);
     } else if (arg.startsWith("--timeout-ms=")) {
@@ -60,10 +74,12 @@ function printHelp() {
       "beacon-mcp — MCP stdio bridge for the Beacon Minecraft 26.1-26.4 Fabric mod",
       "",
       "Options:",
-      "  --url <url>              IPC base URL (overrides BEACON_IPC_URL)",
+      "  --url <url>              IPC base URL (overrides BEACON_IPC_URL; single instance only)",
       "  --token <token>          IPC bearer token (overrides BEACON_IPC_TOKEN)",
-      "  --runtime-file <path>    Path to beacon-runtime.json (overrides BEACON_RUNTIME_FILE)",
-      "  --mc-run-dir <dir>       Minecraft run dir containing config/beacon-runtime.json",
+      "  --runtime-file <path>    Path to beacon-runtime.json (repeatable; BEACON_RUNTIME_FILE / BEACON_RUNTIME_FILES)",
+      "  --mc-run-dir <dir>       Minecraft run dir containing config/beacon-runtime.json (repeatable; BEACON_MC_RUN_DIR / BEACON_MC_RUN_DIRS)",
+      "  --instance <id=dir>      Register a named Minecraft run dir with an explicit instanceId (repeatable)",
+      "  --probe-interval-ms <ms> Keep-alive health probe interval in ms (default 5000, 0 disables; BEACON_PROBE_INTERVAL_MS)",
       "  --timeout-ms <ms>        Default bridge HTTP timeout in ms (overrides BEACON_BRIDGE_TIMEOUT_MS)",
       "  --workspace-dir <dir>    Workspace root for saved screenshots/artifacts",
       "  --log-dir <dir>          Target directory for beacon_logs_copy (overrides BEACON_MCP_LOG_DIR)",
@@ -88,12 +104,18 @@ export function main(argv = process.argv.slice(2)) {
     process.exit(0);
   }
 
-  const ipcClient = new IpcClient({
-    ipcUrl: cli.ipcUrl,
-    ipcToken: cli.ipcToken,
-    runtimeFile: cli.runtimeFile,
-    mcRunDir: cli.mcRunDir,
-    defaultBridgeTimeoutMs: cli.defaultBridgeTimeoutMs
+  let instanceConfigs;
+  try {
+    instanceConfigs = resolveInstanceConfigs(cli);
+  } catch (err) {
+    process.stderr.write(`[beacon-mcp] Configuration error: ${err?.message || err}\n`);
+    process.exit(1);
+  }
+
+  const instanceManager = createInstanceManager({
+    instances: instanceConfigs,
+    defaultBridgeTimeoutMs: cli.defaultBridgeTimeoutMs,
+    probeIntervalMs: resolveProbeIntervalMs(cli.probeIntervalMs)
   });
 
   const toolRegistry = createToolRegistry({
@@ -106,7 +128,7 @@ export function main(argv = process.argv.slice(2)) {
   const resourceRegistry = createResourceRegistry();
 
   const server = new McpStdioServer({
-    ipcClient,
+    instanceManager,
     toolRegistry,
     resourceRegistry
   });
@@ -115,4 +137,13 @@ export function main(argv = process.argv.slice(2)) {
   return server;
 }
 
-main();
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  const entry = path.resolve(process.argv[1]);
+  const self = path.resolve(fileURLToPath(metaUrl));
+  return process.platform === "win32" ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+}
+
+if (isMainModule(import.meta.url)) {
+  main();
+}

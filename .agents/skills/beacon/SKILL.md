@@ -17,7 +17,8 @@ The agent decides which tools and orchestration patterns to use. Follow the base
 
 ## Pre-Start Checks
 
-- Confirm that the Mod IPC endpoint is reachable, and verify the target Minecraft version and current runtime state (in-world vs. menu screen).
+- Confirm which Beacon instance(s) are registered and reachable, checking target Minecraft version, runtime state (in-world vs. menu screen), and each instance's `displayName`.
+- Leave `instanceId` empty only when a single instance is registered; when multiple instances are registered, never guess or leave `instanceId` empty—ask the user which instance to target using each instance's `displayName`, and include `instanceId` on every instance-scoped tool call (including `beacon_eval` and `beacon_run`, never on tools called inside PTC scripts).
 - Check the current R5 safety state: if paused/locked (`ABORTED`), do not execute any mutating operation and do not look for ways to unlock it; read-only inspection remains available, and you must ask the player to run `/beacon unlock` manually.
 - Verify runtime control state and viewport mode based on whether the task needs visual confirmation, background execution, or avoiding host mouse grabs; do not assume the window is focused or unminimized.
 - Before relying on third-party mods or mod-provided integrations, check the loaded mod list and discover any dynamically registered mod tools along with their schemas and declared control modes.

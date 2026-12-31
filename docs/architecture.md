@@ -9,7 +9,7 @@ Beacon 由 **Java 25 多版本 Fabric 客户端 Mod** 和 **零外部依赖 Node
 | `src/main/java/dev/akkariin/beacon/` | 四版本共用核心：IPC、R5 安全状态机、R1–R5 服务、观察/等待/表达式原语、虚拟视口与输入隔离、配置 UI、Java Agent |
 | `src/compat/` | 按版本组复用的薄兼容层（`input-glfw` / `input-sdl3`、`gui-26_1` / `gui-26_2plus`、`container-legacy` / `container-26_4`） |
 | `versions/26.1`–`26.4/` | 各子版本 `PlatformCompat` 实现与独立 Gradle 子项目（`:mc26_1`–`:mc26_4`） |
-| `mcp-bridge/src/` | 零依赖 Node.js (`>=22`) MCP stdio 服务器：`index.mjs`、`ipc-client.mjs`、`mcp-server.mjs`、`tools.mjs`、`resources.mjs`、`ptc-runtime.mjs` |
+| `mcp-bridge/src/` | 零依赖 Node.js (`>=22`) MCP stdio/Relay 服务器：`index.mjs`、`instance-manager.mjs`、`ipc-client.mjs`、`mcp-server.mjs`、`tools.mjs`、`resources.mjs`、`ptc-runtime.mjs`、`relay.mjs` |
 | `src/test/` & `mcp-bridge/test/` | Java JUnit 5 单元/实机桥接 E2E 测试与 Node stdio E2E 测试 |
 | `docs/` | [快速开始](quickstart.md)、架构与[工具参考](tools.md) |
 | `.agents/skills/` | 英文自包含 Agent 技能、场景检查清单与 [PTC/表达式指南](../.agents/skills/beacon/references/ptc-and-expressions.md)（不含具体示例） |
@@ -26,8 +26,8 @@ flowchart LR
   Exec -->|"Minecraft 主线程 / Tick"| Game["Minecraft Client"]
 ```
 
-1. **自动发现（`RuntimeDiscoveryFile.java#37`）**：Mod 启动后将 `pid`、`host`、`port`、`token`、`authEnabled`、`modVersion`、`minecraftVersion` 写入 `<gameDir>/config/beacon-runtime.json`，停止时清理。`IpcClient`（`ipc-client.mjs#84`、`ipc-client.mjs#212`）在未显式固定 `--url` 时会按需重载该文件，支持 Minecraft 重启与热改端口后自动恢复。
-2. **嵌入 HTTP/1.1 IPC（`IpcServer.java#32`）**：默认监听 `127.0.0.1:25580`，使用 Java 25 virtual threads；`/rpc` 强制常量时间 Bearer Token 校验（`IpcServer.java#254`），`GET /health` 返回运行态与安全快照（`IpcServer.java#176`）。
+1. **自动发现与多实例保活（`RuntimeDiscoveryFile.java#47`、`instance-manager.mjs#221`）**：Mod 启动后将 `pid`、`displayName`、`host`、`port`、`token`、`authEnabled`、`modVersion`、`minecraftVersion` 写入 `<gameDir>/config/beacon-runtime.json`，停止时清理。本地 `InstanceManager` 支持注册多个工作目录/发现文件并周期性执行 `GET /health` 探测保活（发现文件缺失时不会回退到默认端口 `25580`），而 Relay 仍保持一对一配对。
+2. **嵌入 HTTP/1.1 IPC（`IpcServer.java#32`）**：默认监听 `127.0.0.1:25580`，使用 Java 25 virtual threads；`/rpc` 强制常量时间 Bearer Token 校验，`GET /health` 返回含 `displayName`（`IpcServer.java#90`、`IpcServer.java#180`）的运行态与安全快照。
 3. **非阻塞线程编组（`ClientThreadExecutor.java#70`）**：渲染与交互逻辑投递至 Minecraft 客户端线程；按键保持、拖拽、聊天反馈采集、`beacon/wait_until` 等耗时操作通过守护调度器（`ClientThreadExecutor.java#125`）或 `ClientTickEvents.END_CLIENT_TICK`（`BeaconClient.java#131`）异步完成，不阻塞客户端主线程。
 4. **统一分发与错误码（`RpcDispatcher.java#80`、`RpcDispatcher.java#140`）**：按 `ControlMode.READ_ONLY` / `ControlMode.MUTATING` 统一接入 `SafetyController`，并将领域异常与超时归一化为 `RpcErrorCode`（14 个标准错误码）。
 

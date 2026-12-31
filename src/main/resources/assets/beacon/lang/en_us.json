@@ -24,6 +24,8 @@
   "beacon.config.subtitle": "Config",
   "beacon.config.pill.stopped": "Stopped",
   "beacon.config.section.ipc": "IPC Server",
+  "beacon.config.display_name": "Display Name",
+  "beacon.config.display_name.hint": "Shown to AI when choosing between instances",
   "beacon.config.section.safety": "Safety & Timing",
   "beacon.config.section.automation": "Autonomous Control",
   "beacon.config.section.testing": "Automation",

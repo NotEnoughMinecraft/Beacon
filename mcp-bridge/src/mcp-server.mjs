@@ -1,4 +1,5 @@
 import { IpcRpcError } from "./ipc-client.mjs";
+import { createSingleInstanceManager } from "./instance-manager.mjs";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
@@ -6,7 +7,8 @@ const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 export class McpStdioServer {
   /**
    * @param {object} deps
-   * @param {import("./ipc-client.mjs").IpcClient} deps.ipcClient
+   * @param {ReturnType<import("./instance-manager.mjs").createInstanceManager>} [deps.instanceManager]
+   * @param {import("./ipc-client.mjs").IpcClient} [deps.ipcClient]
    * @param {ReturnType<import("./tools.mjs").createToolRegistry>} deps.toolRegistry
    * @param {ReturnType<import("./resources.mjs").createResourceRegistry>} deps.resourceRegistry
    * @param {NodeJS.ReadableStream} [deps.input]
@@ -16,6 +18,7 @@ export class McpStdioServer {
    * @param {string} [deps.serverVersion]
    */
   constructor({
+    instanceManager,
     ipcClient,
     toolRegistry,
     resourceRegistry,
@@ -25,7 +28,8 @@ export class McpStdioServer {
     serverName = "beacon-mcp-bridge",
     serverVersion = "1.0.0"
   }) {
-    this.ipcClient = ipcClient;
+    this.instanceManager = instanceManager ?? createSingleInstanceManager(ipcClient);
+    this.ipcClient = ipcClient ?? null;
     this.toolRegistry = toolRegistry;
     this.resourceRegistry = resourceRegistry;
     this.input = input;
@@ -46,6 +50,7 @@ export class McpStdioServer {
       return;
     }
     this.started = true;
+    this.instanceManager.startProbing();
 
     this.input.on("data", (chunk) => {
       const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
@@ -61,6 +66,7 @@ export class McpStdioServer {
           this.dispatchRawMessage(trailing);
         }
       }
+      this.instanceManager.stopProbing();
       this.closed = true;
     });
 
@@ -271,7 +277,7 @@ export class McpStdioServer {
             return jsonRpcError(id, -32602, "Invalid params: 'name' string is required for tools/call");
           }
           try {
-            const toolResult = await this.toolRegistry.callTool(params.name, params.arguments, this.ipcClient);
+            const toolResult = await this.toolRegistry.callTool(params.name, params.arguments, this.instanceManager);
             return jsonRpcResult(id, toolResult);
           } catch (err) {
             const payload = err instanceof IpcRpcError
@@ -303,7 +309,7 @@ export class McpStdioServer {
             return jsonRpcError(id, -32602, "Invalid params: 'uri' string is required for resources/read");
           }
           try {
-            const readResult = await this.resourceRegistry.readResource(params.uri, this.ipcClient);
+            const readResult = await this.resourceRegistry.readResource(params.uri, this.instanceManager);
             return jsonRpcResult(id, readResult);
           } catch (err) {
             if (err instanceof IpcRpcError) {

@@ -61,6 +61,7 @@ public final class BeaconConfig {
     private volatile String relayUrl;
     private volatile String relayToken;
     private volatile String relayName;
+    private volatile String displayName;
 
     public BeaconConfig(
             String host,
@@ -104,7 +105,7 @@ public final class BeaconConfig {
     ) {
         this(host, port, token, authEnabled, abortKey, defaultSessionTtlMs, defaultRpcTimeoutMs,
                 autoTest, autoTestExit, noHostMouseGrab, runInBackground, backgroundFps,
-                false, "", "", "");
+                false, "", "", "", "");
     }
 
     public BeaconConfig(
@@ -125,6 +126,30 @@ public final class BeaconConfig {
             String relayToken,
             String relayName
     ) {
+        this(host, port, token, authEnabled, abortKey, defaultSessionTtlMs, defaultRpcTimeoutMs,
+                autoTest, autoTestExit, noHostMouseGrab, runInBackground, backgroundFps,
+                relayEnabled, relayUrl, relayToken, relayName, "");
+    }
+
+    public BeaconConfig(
+            String host,
+            int port,
+            String token,
+            boolean authEnabled,
+            String abortKey,
+            long defaultSessionTtlMs,
+            long defaultRpcTimeoutMs,
+            boolean autoTest,
+            boolean autoTestExit,
+            boolean noHostMouseGrab,
+            boolean runInBackground,
+            int backgroundFps,
+            boolean relayEnabled,
+            String relayUrl,
+            String relayToken,
+            String relayName,
+            String displayName
+    ) {
         this.host = (host == null || host.isBlank()) ? DEFAULT_HOST : host.trim();
         this.port = port < 0 || port > 65535 ? DEFAULT_PORT : port;
         String normalizedToken = token == null ? "" : token.trim();
@@ -143,6 +168,7 @@ public final class BeaconConfig {
         this.relayUrl = normalizeRelayUrl(relayUrl);
         this.relayToken = relayToken == null ? "" : relayToken.trim();
         this.relayName = relayName == null ? "" : relayName.trim();
+        this.displayName = sanitizeDisplayName(displayName);
     }
 
     public static BeaconConfig createDefault() {
@@ -216,6 +242,7 @@ public final class BeaconConfig {
         String relayUrl = "";
         String relayToken = "";
         String relayName = "";
+        String displayName = "";
 
         boolean fileExisted = Files.isRegularFile(configFile);
         if (fileExisted) {
@@ -238,6 +265,7 @@ public final class BeaconConfig {
                     relayUrl = readString(obj, "relayUrl", relayUrl);
                     relayToken = readString(obj, "relayToken", relayToken);
                     relayName = readString(obj, "relayName", relayName);
+                    displayName = readString(obj, "displayName", displayName);
                 }
             } catch (Exception ignored) {
                 // Fall back cleanly to defaults if beacon.json is unreadable or malformed.
@@ -260,7 +288,8 @@ public final class BeaconConfig {
                 relayEnabled,
                 relayUrl,
                 relayToken,
-                relayName
+                relayName,
+                displayName
         );
 
         if (!fileExisted) {
@@ -287,7 +316,8 @@ public final class BeaconConfig {
                 relayEnabled,
                 relayUrl,
                 relayToken,
-                relayName
+                relayName,
+                displayName
         );
         clone.token = this.token;
         return clone;
@@ -305,6 +335,7 @@ public final class BeaconConfig {
         boolean bindChanged = !Objects.equals(this.host, updated.host) || this.port != updated.port;
         boolean authChanged = this.authEnabled != updated.authEnabled;
         boolean tokenConfigChanged = !Objects.equals(this.configuredToken, updated.configuredToken);
+        boolean displayNameChanged = !Objects.equals(this.displayName, updated.displayName);
 
         this.host = updated.host;
         this.port = updated.port;
@@ -321,6 +352,7 @@ public final class BeaconConfig {
         this.relayUrl = updated.relayUrl;
         this.relayToken = updated.relayToken;
         this.relayName = updated.relayName;
+        this.displayName = updated.displayName;
 
         boolean effectiveTokenChanged = false;
         if (tokenConfigChanged) {
@@ -329,7 +361,7 @@ public final class BeaconConfig {
             effectiveTokenChanged = true;
         }
 
-        return new ApplyResult(bindChanged, bindChanged || authChanged || effectiveTokenChanged);
+        return new ApplyResult(bindChanged, bindChanged || authChanged || effectiveTokenChanged || displayNameChanged);
     }
 
     /**
@@ -354,20 +386,24 @@ public final class BeaconConfig {
         this.relayUrl = snapshot.relayUrl;
         this.relayToken = snapshot.relayToken;
         this.relayName = snapshot.relayName;
+        this.displayName = snapshot.displayName;
     }
 
     public synchronized boolean hasRelayChanged(BeaconConfig other) {
         if (other == null) {
             return false;
         }
+        boolean effectiveRelayNameChanged = !Objects.equals(this.relayName, other.relayName)
+                || (this.relayName.isEmpty() && !Objects.equals(this.displayName, other.displayName));
         return this.relayEnabled != other.relayEnabled
                 || !Objects.equals(this.relayUrl, other.relayUrl)
                 || !Objects.equals(this.relayToken, other.relayToken)
-                || !Objects.equals(this.relayName, other.relayName);
+                || effectiveRelayNameChanged;
     }
 
     public JsonObject toJson() {
         JsonObject obj = new JsonObject();
+        obj.addProperty("displayName", displayName);
         obj.addProperty("host", host);
         obj.addProperty("port", port);
         obj.addProperty("token", configuredToken);
@@ -492,6 +528,18 @@ public final class BeaconConfig {
 
     public String getRelayName() {
         return relayName;
+    }
+
+    public String getDisplayName() {
+        return displayName;
+    }
+
+    public static String sanitizeDisplayName(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String cleaned = raw.replaceAll("[\\p{Cntrl}§]", "").trim();
+        return cleaned.length() > 64 ? cleaned.substring(0, 64) : cleaned;
     }
 
     public static String normalizeRelayUrl(String raw) {

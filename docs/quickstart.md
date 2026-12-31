@@ -41,7 +41,20 @@ xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_4:runAutoTestClient --no-
 ```bash
 node <Beacon仓库路径>/mcp-bridge/src/index.mjs \
   --mc-run-dir <Minecraft运行目录>
+
+# 多实例示例：可重复传入 --mc-run-dir，或用 --instance 指定自定义 instanceId
+node <Beacon仓库路径>/mcp-bridge/src/index.mjs \
+  --mc-run-dir <实例A运行目录> \
+  --mc-run-dir <实例B运行目录>
+
+# 或显式命名实例并调整保活探测间隔（默认 5000ms，0 禁用）
+node <Beacon仓库路径>/mcp-bridge/src/index.mjs \
+  --instance survival=<实例A运行目录> \
+  --instance creative=<实例B运行目录> \
+  --probe-interval-ms 5000
 ```
+
+> 本地 MCP 支持多工作目录注册、去重与后台保活探测（`instance-manager.mjs#70`、`instance-manager.mjs#221`）；未找到发现文件时不会回退到默认端口 `25580`。**Relay MCP 保持一对一配对**。
 
 MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 
@@ -67,16 +80,18 @@ MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 
 | CLI 参数 | 环境变量 | 说明 |
 |---|---|---|
-| `--url <url>` | `BEACON_IPC_URL` | IPC 基础地址（默认 `http://127.0.0.1:25580`） |
+| `--url <url>` | `BEACON_IPC_URL` | IPC 基础地址（默认 `http://127.0.0.1:25580`；仅限单实例模式） |
 | `--token <token>` | `BEACON_IPC_TOKEN` | Bearer Token（未指定时自动从 `beacon-runtime.json` 读取） |
-| `--runtime-file <path>` | `BEACON_RUNTIME_FILE` | 显式指定 `beacon-runtime.json` 路径 |
-| `--mc-run-dir <dir>` | `BEACON_MC_RUN_DIR` | 包含 `config/beacon-runtime.json` 的游戏目录 |
+| `--runtime-file <path>` | `BEACON_RUNTIME_FILE` / `BEACON_RUNTIME_FILES` | 显式指定 `beacon-runtime.json` 路径（CLI 可重复，环境变量按系统分隔符分隔） |
+| `--mc-run-dir <dir>` | `BEACON_MC_RUN_DIR` / `BEACON_MC_RUN_DIRS` | 包含 `config/beacon-runtime.json` 的游戏目录（CLI 可重复，环境变量按系统分隔符分隔） |
+| `--instance <id=dir>` | - | 注册带显式 `instanceId` 的游戏目录（CLI 可重复） |
+| `--probe-interval-ms <ms>` | `BEACON_PROBE_INTERVAL_MS` | 后台保活健康探测间隔（毫秒，默认 `5000`，最小 `500`，`0` 禁用） |
 | `--workspace-dir <dir>` | `BEACON_MCP_WORKSPACE_DIR` | 截图、日志复制与字节码导出的默认根工作区 |
 | `--log-dir <dir>` | `BEACON_MCP_LOG_DIR` | `beacon_logs_copy` 目标目录（默认 `<workspace>/beacon-logs`） |
 | `--bytecode-dir <dir>` | `BEACON_MCP_BYTECODE_DIR` | `beacon_bytecode_export` 落盘目录（默认 `<workspace>/beacon-bytecode`） |
 | `--timeout-ms <ms>` | `BEACON_BRIDGE_TIMEOUT_MS` | HTTP 默认超时时间（毫秒，默认 `15000`） |
 
-*解析逻辑见 `index.mjs#8`、`ipc-client.mjs#50` 与 `tools.mjs#58`。*
+*解析逻辑见 `index.mjs#10`、`instance-manager.mjs#70` 与 `tools.mjs#68`。*
 
 ## 客户端配置（`config/beacon.json`）
 
@@ -84,6 +99,7 @@ MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
+| `displayName` | `""` | 实例显示名称（多实例时供 AI 向用户展示；留空则回退到玩家名或 `"Beacon"`） |
 | `host` / `port` | `"127.0.0.1"` / `25580` | 嵌入 IPC 监听地址；`port: 0` 使用随机端口，修改后保存会热重启 IPC（`BeaconClient.java#212`） |
 | `token` | `""` | 静态 Bearer Token；留空则每次启动生成随机 Token 并写入 `config/beacon-runtime.json` |
 | `authEnabled` | `true` | 是否要求 `/rpc` 携带 `Authorization: Bearer <token>` |

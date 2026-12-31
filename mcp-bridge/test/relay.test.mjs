@@ -457,6 +457,19 @@ describe("Beacon Relay Server", () => {
       });
       assert.equal(JSON.parse((await aliceStateRes.json()).result.content[0].text).result, "CLEARED");
 
+      // Persistence & beacon_list_instances returns the single paired Beacon
+      const listRes = await (await callMcp(baseUrl, bobAuth.tokens.access_token, {
+        jsonrpc: "2.0",
+        id: 100,
+        method: "tools/call",
+        params: { name: "beacon_list_instances", arguments: {} }
+      })).json();
+      const listJson = JSON.parse(listRes.result.content[0].text);
+      assert.equal(listJson.count, 1);
+      assert.equal(listJson.multipleRegistered, false);
+      assert.equal(listJson.instances[0].displayName, "Bob");
+      assert.equal(listJson.instances[0].instanceId, bob.beaconId);
+
       // Oversized batch is rejected
       const hugeBatch = Array.from({ length: 25 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "ping" }));
       const batchRes = await (await callMcp(baseUrl, bobAuth.tokens.access_token, hugeBatch)).json();

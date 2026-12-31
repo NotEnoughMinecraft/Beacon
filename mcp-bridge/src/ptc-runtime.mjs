@@ -9,7 +9,7 @@ const MAX_SINGLE_LOG_CHARS = 500;
 const HEARTBEAT_INTERVAL_MS = 5000;
 const SESSION_TTL_MS = 15000;
 
-const BLOCKED_RECURSIVE_TOOLS = new Set(["beacon_eval", "beacon_run"]);
+const BLOCKED_PTC_TOOLS = new Set(["beacon_eval", "beacon_run", "beacon_list_instances"]);
 
 const STRICT_READ_ONLY_TOOLS = new Set([
   "beacon_health",
@@ -131,6 +131,10 @@ function rpcCall(toolName, args = {}, extra = undefined) {
   return new Promise((resolve, reject) => {
     if (!ipcSend) {
       reject(new Error("Sandbox IPC channel unavailable"));
+      return;
+    }
+    if (args && typeof args === "object" && !Array.isArray(args) && Object.prototype.hasOwnProperty.call(args, "instanceId")) {
+      reject(invalidParamsError("Tools called inside PTC cannot accept 'instanceId'; pass 'instanceId' to beacon_eval or beacon_run instead"));
       return;
     }
     const id = ++reqSeq;
@@ -625,14 +629,22 @@ onParentMessage(async (msg) => {
 `;
 
 export function createPtcRuntime() {
-  let persistentState = {};
+  const persistentStates = new Map();
 
-  function resetState() {
-    persistentState = {};
+  function getStateFor(instanceKey) {
+    return persistentStates.get(instanceKey) ?? {};
   }
 
-  function getStateKeys() {
-    return Object.keys(persistentState);
+  function resetState(instanceId = undefined) {
+    if (instanceId === undefined) {
+      persistentStates.clear();
+      return;
+    }
+    persistentStates.delete(normalizeInstanceKey(instanceId));
+  }
+
+  function getStateKeys(instanceId = undefined) {
+    return Object.keys(getStateFor(normalizeInstanceKey(instanceId)));
   }
 
   async function execute({
@@ -648,9 +660,12 @@ export function createPtcRuntime() {
     persistState = true,
     autoReleaseInputs = true,
     manageSession = true,
+    instanceId = "default",
+    displayName = null,
     toolRegistry,
     ipcClient
   }) {
+    const stateKey = normalizeInstanceKey(instanceId);
     if (typeof code !== "string" || code.trim().length === 0) {
       throw new IpcRpcError("INVALID_PARAMS", "Parameter 'code' (or 'expr') must be a non-empty string");
     }
@@ -665,7 +680,7 @@ export function createPtcRuntime() {
     const effectiveMaxLogs = clampInt(maxLogEntries, 50, 0, 200);
 
     if (shouldResetState) {
-      persistentState = {};
+      persistentStates.delete(stateKey);
     }
 
     const startedAt = Date.now();
@@ -703,7 +718,7 @@ export function createPtcRuntime() {
         process.execPath,
         [permFlag, "--input-type=module"],
         {
-          env: {},
+          env: buildSandboxEnv(),
           stdio: ["pipe", "ignore", "pipe", "ipc"]
         }
       );
@@ -886,8 +901,15 @@ export function createPtcRuntime() {
             if (aborted) {
               throw new IpcRpcError("AI_CONTROL_ABORTED", "Execution aborted by player safety lock");
             }
-            if (BLOCKED_RECURSIVE_TOOLS.has(toolName)) {
-              throw new IpcRpcError("INVALID_PARAMS", `Recursive call to '${toolName}' is not allowed inside PTC sandbox`);
+            if (BLOCKED_PTC_TOOLS.has(toolName)) {
+              throw new IpcRpcError("INVALID_PARAMS", `Tool '${toolName}' is not allowed inside PTC sandbox`);
+            }
+            if (Object.prototype.hasOwnProperty.call(toolArgs, "instanceId")) {
+              throw new IpcRpcError(
+                "INVALID_PARAMS",
+                "Tools called inside PTC cannot accept 'instanceId'; pass 'instanceId' to beacon_eval or beacon_run instead",
+                { tool: toolName, forbiddenField: "instanceId" }
+              );
             }
             if (totalToolCalls >= effectiveMaxCalls) {
               throw new IpcRpcError("PTC_BUDGET_EXCEEDED", `Exceeded maxToolCalls budget of ${effectiveMaxCalls}`);
@@ -902,13 +924,19 @@ export function createPtcRuntime() {
             totalToolCalls++;
             callCounts[toolName] = (callCounts[toolName] || 0) + 1;
 
+            const callCtx = {
+              insidePtc: true,
+              instanceId: stateKey,
+              displayName,
+              ...(isEval && toolName === "beacon_mod_tool" && toolArgs.action === "call"
+                ? { readOnlyOnly: true }
+                : {})
+            };
             const toolResult = await toolRegistry.callTool(
               toolName,
               toolArgs,
               ipcClient,
-              isEval && toolName === "beacon_mod_tool" && toolArgs.action === "call"
-                ? { readOnlyOnly: true }
-                : undefined
+              callCtx
             );
             if (toolName === "beacon_control_session" && (toolArgs.action === "end" || toolArgs.action === "release")) {
               if (!toolArgs.sessionId || toolArgs.sessionId === managedSessionId) {
@@ -990,7 +1018,7 @@ export function createPtcRuntime() {
         mode: isEval ? "eval" : "run",
         code,
         data: prefetchedData,
-        state: structuredCloneSafe(persistentState)
+        state: structuredCloneSafe(getStateFor(stateKey))
       });
     });
 
@@ -1016,7 +1044,7 @@ export function createPtcRuntime() {
       if (runOutcome.state && typeof runOutcome.state === "object" && !Array.isArray(runOutcome.state)) {
         const serialized = JSON.stringify(runOutcome.state);
         if (Buffer.byteLength(serialized, "utf8") <= MAX_STATE_BYTES) {
-          persistentState = JSON.parse(serialized);
+          persistentStates.set(stateKey, JSON.parse(serialized));
         } else {
           stateWarning = `State exceeded ${MAX_STATE_BYTES} bytes and was not persisted`;
         }
@@ -1028,6 +1056,8 @@ export function createPtcRuntime() {
     const durationMs = Date.now() - startedAt;
     const stats = {
       mode: isEval ? "eval" : "run",
+      instanceId: stateKey,
+      ...(displayName ? { displayName } : {}),
       durationMs,
       toolCalls: totalToolCalls,
       callCounts,
@@ -1065,7 +1095,7 @@ export function createPtcRuntime() {
       }
     }
     if (persistState) {
-      envelope.stateKeys = Object.keys(persistentState);
+      envelope.stateKeys = Object.keys(getStateFor(stateKey));
     }
     if (stateWarning) {
       envelope.stateWarning = stateWarning;
@@ -1218,6 +1248,23 @@ function structuredCloneSafe(obj) {
   } catch {
     return {};
   }
+}
+
+function normalizeInstanceKey(instanceId) {
+  return typeof instanceId === "string" && instanceId.trim().length > 0 ? instanceId.trim() : "default";
+}
+
+function buildSandboxEnv() {
+  if (process.platform !== "win32") {
+    return {};
+  }
+  const env = {};
+  for (const key of ["SystemRoot", "WINDIR"]) {
+    if (typeof process.env[key] === "string" && process.env[key].length > 0) {
+      env[key] = process.env[key];
+    }
+  }
+  return env;
 }
 
 function clampInt(raw, fallback, min, max) {

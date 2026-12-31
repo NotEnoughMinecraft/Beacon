@@ -41,6 +41,17 @@ public final class RuntimeDiscoveryFile {
             String minecraftVersion,
             long startedAtMs
     ) throws IOException {
+        write(config, boundPort, modVersion, minecraftVersion, startedAtMs, config.getDisplayName());
+    }
+
+    public void write(
+            BeaconConfig config,
+            int boundPort,
+            String modVersion,
+            String minecraftVersion,
+            long startedAtMs,
+            String displayName
+    ) throws IOException {
         Path parent = filePath.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
@@ -48,6 +59,10 @@ public final class RuntimeDiscoveryFile {
 
         JsonObject obj = new JsonObject();
         obj.addProperty("pid", ProcessHandle.current().pid());
+        String effectiveDisplayName = BeaconConfig.sanitizeDisplayName(displayName);
+        if (!effectiveDisplayName.isEmpty()) {
+            obj.addProperty("displayName", effectiveDisplayName);
+        }
         obj.addProperty("host", config.getHost());
         obj.addProperty("port", boundPort);
         obj.addProperty("token", config.getToken());

@@ -83,12 +83,40 @@ class IpcServerTest {
         assertTrue(health.get("ok").getAsBoolean());
         assertEquals("beacon", health.get("modId").getAsString());
         assertEquals(BeaconCompat.get().minecraftVersion(), health.get("minecraftVersion").getAsString());
+        assertEquals("Beacon", health.get("displayName").getAsString());
         assertTrue(health.get("inWorld").getAsBoolean());
         assertEquals("net.minecraft.client.gui.screens.PauseScreen", health.get("currentScreen").getAsString());
         assertFalse(health.getAsJsonObject("safety").get("aborted").getAsBoolean());
 
         server.stop();
         assertFalse(Files.exists(runtimeFile), "beacon-runtime.json must be deleted on clean shutdown");
+    }
+
+    @Test
+    void reportsConfiguredDisplayNameInHealthAndDiscoveryFile() throws Exception {
+        BeaconConfig config = new BeaconConfig(
+                "127.0.0.1", 0, "tok", true, "F8", 15_000L, 10_000L,
+                false, false, true, true, 0,
+                false, "", "", "", "Survival Main"
+        );
+        safetyController = new SafetyController(config);
+        clientExecutor = ClientThreadExecutor.directForTest();
+        RpcDispatcher dispatcher = new RpcDispatcher(safetyController);
+        server = new IpcServer(config, dispatcher, clientExecutor, tempDir);
+        server.setDisplayNameSupplier(() -> "FallbackPlayer");
+        server.start();
+
+        Path runtimeFile = tempDir.resolve(RuntimeDiscoveryFile.FILE_NAME);
+        JsonObject runtimeJson = JsonParser.parseString(Files.readString(runtimeFile)).getAsJsonObject();
+        assertEquals("Survival Main", runtimeJson.get("displayName").getAsString());
+
+        HttpClient client = HttpClient.newHttpClient();
+        HttpResponse<String> resp = client.send(HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + server.getPort() + "/health"))
+                .GET()
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, resp.statusCode());
+        assertEquals("Survival Main", JsonParser.parseString(resp.body()).getAsJsonObject().get("displayName").getAsString());
     }
 
     @Test

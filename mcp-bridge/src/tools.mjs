@@ -14,6 +14,11 @@ const CONTROL_MODES = {
   MUTATING: "MUTATING"
 };
 
+const INSTANCE_ID_SCHEMA = {
+  type: "string",
+  description: "Target Beacon instance ID. Leave empty when only one instance is registered; required when multiple instances are registered."
+};
+
 const IMAGE_PARAM_KEYS = ["includeOverlay", "scale", "maxWidth", "maxHeight", "crop"];
 
 const IMAGE_TRANSFORM_SCHEMA_PROPERTIES = {
@@ -98,15 +103,15 @@ export function createToolRegistry(options = {}) {
     const allowPtc = isPtcAllowed();
     return toolDefs
       .filter((t) => allowPtc || (t.name !== "beacon_eval" && t.name !== "beacon_run"))
-      .map(({ name, description, inputSchema, annotations }) => ({
+      .map(({ name, description, inputSchema, annotations, requiresInstance }) => ({
         name,
         description,
-        inputSchema,
+        inputSchema: requiresInstance === false ? inputSchema : withInstanceIdSchema(inputSchema),
         annotations
       }));
   }
 
-  async function callTool(name, rawArgs, ipcClient, callCtx = {}) {
+  async function callTool(name, rawArgs, ipcClientOrManager, callCtx = {}) {
     if (!isPtcAllowed() && (name === "beacon_eval" || name === "beacon_run")) {
       throw new IpcRpcError("INVALID_PARAMS", `${name} is disabled on this relay server`);
     }
@@ -116,42 +121,130 @@ export function createToolRegistry(options = {}) {
     }
 
     const rawNormalized = normalizeArgs(rawArgs);
+    const insidePtc = callCtx?.insidePtc === true;
+    const toolRequiresInstance = tool.requiresInstance !== false;
+
+    if (insidePtc) {
+      if (Object.prototype.hasOwnProperty.call(rawNormalized, "instanceId")) {
+        throw new IpcRpcError(
+          "INVALID_PARAMS",
+          "Tools called inside PTC cannot accept 'instanceId'; pass 'instanceId' to beacon_eval or beacon_run instead",
+          { tool: name, forbiddenField: "instanceId" }
+        );
+      }
+      if (!toolRequiresInstance && name !== "beacon_read_skill") {
+        throw new IpcRpcError("INVALID_PARAMS", `Tool '${name}' is not allowed inside PTC sandbox`, { tool: name });
+      }
+    }
+
+    let rawWithoutInstance = rawNormalized;
+    let rawInstanceId;
+    if (!insidePtc && toolRequiresInstance) {
+      rawInstanceId = rawNormalized.instanceId;
+      if (rawInstanceId !== undefined && rawInstanceId !== null && typeof rawInstanceId !== "string") {
+        throw new IpcRpcError("INVALID_PARAMS", `Invalid type for 'instanceId' in tool '${name}': expected string`, {
+          tool: name,
+          field: "instanceId",
+          expectedType: "string",
+          actualType: describeValueType(rawInstanceId)
+        });
+      }
+      if (Object.prototype.hasOwnProperty.call(rawNormalized, "instanceId")) {
+        rawWithoutInstance = { ...rawNormalized };
+        delete rawWithoutInstance.instanceId;
+      }
+    }
+
     const args = stripOptionalNulls(
       tool.inputSchema,
-      rawNormalized,
+      rawWithoutInstance,
       new Set(tool.requiredFields ?? tool.inputSchema?.required ?? [])
     );
     validateRequiredAndTypes(tool, args);
 
-    if (tool.execute) {
-      return await tool.execute(args, ipcClient, {
-        workspaceDir,
-        defaultLogDir,
-        logBaseDir,
-        defaultBytecodeDir,
-        bytecodeBaseDir,
-        remote,
-        getSkillsDir: resolveSkillsDir,
-        toolRegistry: registry,
-        ptcRuntime,
-        readOnlyOnly: callCtx?.readOnlyOnly === true
-      });
+    const isManager = typeof ipcClientOrManager?.resolveInstanceFresh === "function";
+    let instanceManager = isManager ? ipcClientOrManager : null;
+    let resolvedTarget = null;
+    let targetIpcClient = null;
+
+    if (!toolRequiresInstance) {
+      targetIpcClient = isManager ? null : ipcClientOrManager;
+    } else if (isManager) {
+      resolvedTarget = await ipcClientOrManager.resolveInstanceFresh(rawInstanceId);
+      targetIpcClient = resolvedTarget.ipcClient;
+    } else {
+      targetIpcClient = ipcClientOrManager;
+      resolvedTarget = {
+        instanceId: callCtx?.instanceId ?? "default",
+        displayName: callCtx?.displayName ?? null,
+        ipcClient: ipcClientOrManager,
+        recordHealth: null,
+        getConnectionMetadata: (t) => ipcClientOrManager.getConnectionMetadata(t)
+      };
     }
 
-    const rpcMethod = typeof tool.resolveRpcMethod === "function"
-      ? tool.resolveRpcMethod(args)
-      : tool.rpcMethod;
+    const execCtx = {
+      workspaceDir,
+      defaultLogDir,
+      logBaseDir,
+      defaultBytecodeDir,
+      bytecodeBaseDir,
+      remote,
+      getSkillsDir: resolveSkillsDir,
+      toolRegistry: registry,
+      ptcRuntime,
+      readOnlyOnly: callCtx?.readOnlyOnly === true,
+      instanceManager,
+      instanceId: resolvedTarget?.instanceId ?? null,
+      get displayName() {
+        return resolvedTarget?.displayName ?? null;
+      },
+      recordHealth: resolvedTarget?.recordHealth ?? null,
+      getConnectionMetadata: resolvedTarget?.getConnectionMetadata ?? null
+    };
 
-    const rpcParams = typeof tool.buildParams === "function"
-      ? tool.buildParams(args)
-      : args;
+    try {
+      if (tool.execute) {
+        return await tool.execute(args, targetIpcClient, execCtx);
+      }
 
-    const callOptions = typeof tool.resolveCallOptions === "function"
-      ? tool.resolveCallOptions(args)
-      : tool.callOptions;
+      const rpcMethod = typeof tool.resolveRpcMethod === "function"
+        ? tool.resolveRpcMethod(args)
+        : tool.rpcMethod;
 
-    const result = await ipcClient.callRpc(rpcMethod, rpcParams, callOptions);
-    return textJsonResult(result);
+      const rpcParams = typeof tool.buildParams === "function"
+        ? tool.buildParams(args)
+        : args;
+
+      const callOptions = typeof tool.resolveCallOptions === "function"
+        ? tool.resolveCallOptions(args)
+        : tool.callOptions;
+
+      const result = await targetIpcClient.callRpc(rpcMethod, rpcParams, callOptions);
+      return textJsonResult(result);
+    } catch (err) {
+      if (
+        err instanceof IpcRpcError &&
+        instanceManager?.hasMultiple?.() &&
+        resolvedTarget &&
+        err.code !== "INSTANCE_REQUIRED" &&
+        err.code !== "INSTANCE_NOT_FOUND"
+      ) {
+        if (err.details === undefined) {
+          err.details = {
+            instanceId: resolvedTarget.instanceId,
+            displayName: resolvedTarget.displayName
+          };
+        } else if (err.details && typeof err.details === "object" && !Array.isArray(err.details)) {
+          err.details = {
+            instanceId: resolvedTarget.instanceId,
+            displayName: resolvedTarget.displayName,
+            ...err.details
+          };
+        }
+      }
+      throw err;
+    }
   }
 
   return registry;
@@ -159,6 +252,38 @@ export function createToolRegistry(options = {}) {
 
 function buildToolDefinitions() {
   return [
+    // =========================================================================
+    // Multi-Instance Discovery
+    // =========================================================================
+    {
+      name: "beacon_list_instances",
+      description: "List all registered Beacon Minecraft instances with their display names, instance IDs, online status, version, in-world state, and safety summaries. Use each instance's displayName when asking the user which instance to target.",
+      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiresInstance: false,
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          refresh: {
+            type: "boolean",
+            default: true,
+            description: "If true, probe all registered instances before returning their status and display names."
+          }
+        }
+      },
+      async execute(args, _ipcClient, ctx) {
+        const refresh = args.refresh !== false;
+        const instances = ctx.instanceManager
+          ? await ctx.instanceManager.listInstances({ refresh })
+          : [];
+        return textJsonResult({
+          count: instances.length,
+          multipleRegistered: instances.length > 1,
+          instances
+        });
+      }
+    },
+
     // =========================================================================
     // R1 — Observation, State Queries & Core Control
     // =========================================================================
@@ -176,23 +301,33 @@ function buildToolDefinitions() {
           }
         }
       },
-      async execute(args, ipcClient) {
+      async execute(args, ipcClient, ctx) {
         if (args.viaRpc === true) {
           const startedAt = Date.now();
           const result = await ipcClient.callRpc("beacon/health", {});
           const target = await ipcClient.resolveTarget();
+          const latencyMs = Date.now() - startedAt;
+          const baseMeta = ipcClient.getConnectionMetadata(target);
+          ctx.recordHealth?.(result, { ...baseMeta, latencyMs });
+          const bridgeMeta = ctx.getConnectionMetadata ? ctx.getConnectionMetadata(target) : baseMeta;
           return textJsonResult({
             ...result,
             bridge: {
-              ...ipcClient.getConnectionMetadata(target),
-              latencyMs: Date.now() - startedAt
+              ...bridgeMeta,
+              latencyMs
             }
           });
         }
         const { health, meta } = await ipcClient.getHealth();
+        ctx.recordHealth?.(health, meta);
+        const bridgeMeta = ctx.getConnectionMetadata ? ctx.getConnectionMetadata() : meta;
         return textJsonResult({
           ...health,
-          bridge: meta
+          bridge: {
+            ...meta,
+            ...bridgeMeta,
+            latencyMs: meta.latencyMs
+          }
         });
       }
     },
@@ -1299,7 +1434,7 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_eval",
-      description: "Evaluate a read-only JavaScript expression inside an isolated zero-env Node --permission sandbox (no fs/child_process/worker/eval). Optional 'sources' pre-fetches a single-tick beacon_observe snapshot into top-level vars (player, world, blocks, inventory, screen, chat, packets, performance, safety, data). Still available after F8 abort.",
+      description: "Evaluate a read-only JavaScript expression inside an isolated zero-env Node --permission sandbox (no fs/child_process/worker/eval). Optional 'sources' pre-fetches a single-tick beacon_observe snapshot into top-level vars (player, world, blocks, inventory, screen, chat, packets, performance, safety, data). Pass instanceId on beacon_eval itself; tools inside the script do not accept instanceId and all run against that pinned instance. Still available after F8 abort.",
       annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
       requiredFields: ["expr"],
       inputSchema: {
@@ -1336,6 +1471,8 @@ function buildToolDefinitions() {
           maxToolCalls: args.maxToolCalls,
           maxOutputChars: args.maxOutputChars,
           persistState: false,
+          instanceId: ctx.instanceId,
+          displayName: ctx.displayName,
           toolRegistry: ctx.toolRegistry,
           ipcClient
         });
@@ -1343,7 +1480,7 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_run",
-      description: "Run an async JavaScript Programmatic Tool Calling (PTC) script inside an isolated zero-env Node --permission sandbox with beacon.* helpers, persistent 'state' across calls, sleep/waitFor/dist/anglesTo/diff utilities, console log capture, automatic R5 session lease + heartbeat on first mutating call, immediate F8 abort termination, and automatic releaseAllInputs cleanup. Intermediate tool outputs stay out of LLM context.",
+      description: "Run an async JavaScript Programmatic Tool Calling (PTC) script inside an isolated zero-env Node --permission sandbox with beacon.* helpers, persistent per-instance 'state' across calls, sleep/waitFor/dist/anglesTo/diff utilities, console log capture, automatic R5 session lease + heartbeat on first mutating call, immediate F8 abort termination, and automatic releaseAllInputs cleanup. Pass instanceId on beacon_run itself; tools inside the script do not accept instanceId and all run against that pinned instance. Intermediate tool outputs stay out of LLM context.",
       annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
       requiredFields: ["code"],
       inputSchema: {
@@ -1388,6 +1525,8 @@ function buildToolDefinitions() {
           persistState: args.persistState !== false,
           autoReleaseInputs: args.autoReleaseInputs !== false,
           manageSession: args.manageSession !== false,
+          instanceId: ctx.instanceId,
+          displayName: ctx.displayName,
           toolRegistry: ctx.toolRegistry,
           ipcClient
         });
@@ -1401,6 +1540,7 @@ function buildToolDefinitions() {
       name: "beacon_read_skill",
       description: "Read Beacon agent skill markdown files (SKILL.md or references/*.md) and list all available skill files.",
       annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      requiresInstance: false,
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -1460,6 +1600,19 @@ function buildToolDefinitions() {
       }
     }
   ];
+}
+
+function withInstanceIdSchema(inputSchema) {
+  if (!inputSchema || typeof inputSchema !== "object") {
+    return inputSchema;
+  }
+  return {
+    ...inputSchema,
+    properties: {
+      ...(inputSchema.properties ?? {}),
+      instanceId: INSTANCE_ID_SCHEMA
+    }
+  };
 }
 
 function normalizeArgs(rawArgs) {

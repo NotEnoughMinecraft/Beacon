@@ -1,6 +1,19 @@
 # Beacon MCP 工具与资源参考
 
-`mcp-bridge` 共暴露 **40 个 MCP 工具**与 **7 个只读资源**（定义见 `tools.mjs#160` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
+`mcp-bridge` 共暴露 **41 个 MCP 工具**与 **8 个只读资源**（定义见 `tools.mjs#253` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
+
+## 多实例 `instanceId` 规则
+
+- 除桥接级工具 `beacon_list_instances` 与 `beacon_read_skill` 外，其余 **39 个**实例工具（含 `beacon_eval`、`beacon_run`）均接受可选参数 `instanceId`（默认留空）。
+- **仅注册 1 个实例时**：`instanceId` 可留空，自动路由到该唯一实例。
+- **注册 ≥ 2 个实例时**（即使部分实例离线）：`instanceId` 禁止留空，否则返回 `INSTANCE_REQUIRED`，消息与 `details.instances` 会列出全部实例的 `displayName` 与 `instanceId`，供 Agent 使用实例名称向用户确认。
+- **PTC 内规则**：仅在顶层 `beacon_eval` / `beacon_run` 传入 `instanceId`；脚本内调用的任何工具都不支持传入 `instanceId`（传入会返回 `INVALID_PARAMS`），且所有调用均固定在该实例上执行，`state` 按实例隔离。
+
+## 多实例发现
+
+| 工具 | 模式 | 说明 |
+|---|---|---|
+| `beacon_list_instances` | `READ_ONLY` | 列出所有已注册 Beacon 实例的 `displayName`、`instanceId`、在线状态、版本、世界内状态与安全摘要（默认 `refresh: true` 主动探测） |
 
 ## R1 — 观察、查询与基础操控
 
@@ -78,7 +91,8 @@
 
 | URI | 内容 |
 |---|---|
-| `beacon://status` | 实时 `/health`、活动 `Screen`、安全状态与桥接元数据 |
+| `beacon://instances` | 全部已注册实例的 `displayName`、`instanceId`、在线状态与安全摘要 |
+| `beacon://status` | 实时 `/health`（含 `displayName`）、活动 `Screen`、安全状态与桥接元数据 |
 | `beacon://logs/latest` | 内存缓冲区最新 `200` 行日志 |
 | `beacon://packets/recent` | 最近 `100` 条捕获的 Netty 数据包 |
 | `beacon://events/recent` | 最近 `100` 条已追踪的 Fabric 事件调用 |
@@ -102,7 +116,9 @@
 | `MOD_NOT_AVAILABLE` | 软依赖模组未安装或不可用 |
 | `CLIENT_THREAD_TIMEOUT` | 客户端主线程未在超时内完成任务 |
 | `EXECUTION_ERROR` | 运行时执行异常（含沙盒崩溃或序列化失败） |
-| `BRIDGE_MOD_UNREACHABLE` | Bridge 无法连接 Mod IPC 服务 |
+| `BRIDGE_MOD_UNREACHABLE` | Bridge 无法连接 Mod IPC 服务（或配置的发现文件缺失/无效） |
 | `BRIDGE_TIMEOUT` | Bridge 到 Mod 的 HTTP 请求超时 |
+| `INSTANCE_REQUIRED` | 已注册多个实例且工具调用/资源读取未指定 `instanceId`（含全部实例的 `displayName`） |
+| `INSTANCE_NOT_FOUND` | 指定的 `instanceId` 未注册（含可用实例的 `displayName`） |
 
-*注：`ptc-runtime.mjs` 还会产生沙盒专用错误码 `PTC_TIMEOUT`、`PTC_BUDGET_EXCEEDED` 与 `READ_ONLY_VIOLATION`（`ptc-runtime.mjs#804`、`ptc-runtime.mjs#893`、`ptc-runtime.mjs#935`、`ptc-runtime.mjs#1106`）。*
+*注：`ptc-runtime.mjs` 还会产生沙盒专用错误码 `PTC_TIMEOUT`、`PTC_BUDGET_EXCEEDED` 与 `READ_ONLY_VIOLATION`（`ptc-runtime.mjs#819`、`ptc-runtime.mjs#915`、`ptc-runtime.mjs#963`、`ptc-runtime.mjs#1136`）。*

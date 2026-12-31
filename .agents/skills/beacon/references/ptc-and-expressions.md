@@ -15,7 +15,8 @@ flowchart LR
 ```
 
 - **Mod side (Java 25)**: `ObserveService.java#92` captures consistent multi-section snapshots within a single client tick, and `WaitUntilService.java#62` provides zero-reflection tick-driven condition waiting powered by `ReadOnlyExpr`.
-- **Bridge side (Node.js)**: `ptc-runtime.mjs#627` executes `beacon_eval` (read-only expression) and `beacon_run` (multi-step async orchestration) in a zero-environment isolated process, keeping intermediate data in sandbox memory and returning only a compact result plus up to `4` attached screenshots.
+- **Bridge side (Node.js)**: `ptc-runtime.mjs#631` executes `beacon_eval` (read-only expression) and `beacon_run` (multi-step async orchestration) in a minimal-environment isolated process, keeping intermediate data in sandbox memory and returning only a compact result plus up to `4` attached screenshots.
+- **Instance pinning**: Pass optional `instanceId` on `beacon_eval` or `beacon_run` itself (omitted only when a single instance is registered). All inner calls (including `sources` prefetch, `beacon.*` helpers, managed session calls, and cleanup) execute against that single pinned instance, persistent `state` is isolated per instance, `beacon_list_instances` is blocked inside PTC, and passing `instanceId` to any tool inside PTC fails with `INVALID_PARAMS` (`ptc-runtime.mjs#904`, `ptc-runtime.mjs#907`).
 
 ---
 
@@ -72,15 +73,16 @@ Responses always include `matched`, `reason` (`MATCHED` / `ABORTED` / `TIMEOUT`)
 Evaluates a single JavaScript expression inside the isolated sandbox process (`await` supported; result is implicitly returned). Remains available while AI control is paused (`ABORTED`).
 
 - `expr` (required): JavaScript expression to evaluate.
+- `instanceId` (optional): Target Beacon instance ID (required when multiple instances are registered; pinned for the entire evaluation).
 - `sources` / `observeParams` (optional): pre-runs `beacon/observe` and injects matching top-level variables (plus aliases `inv`, `perf`, and full `data`).
 - Defaults & bounds: `timeoutMs: 5000` (`100..15000`), `maxToolCalls: 16` (`1..64`), `maxOutputChars: 16000` (`500..64000`).
 
-**Read-only allowlist** (`ptc-runtime.mjs#14`, `ptc-runtime.mjs#1103`):
-- Permits only allowlisted read-only tools; `beacon_logs_copy` is excluded.
+**Read-only allowlist** (`ptc-runtime.mjs#14`, `ptc-runtime.mjs#1133`):
+- Permits only allowlisted read-only tools; `beacon_logs_copy` and `beacon_list_instances` are excluded.
 - `beacon_viewport`, `beacon_runtime_control`, and `beacon_options_control` permit only `action: "get"`.
-- `beacon_mod_tool` permits `list` and `describe`, and allows `call` only with parent-enforced read-only verification (`ModToolRegistry.java#269`); invoking a `MUTATING` dynamic mod tool fails atomically with `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#934`).
+- `beacon_mod_tool` permits `list` and `describe`, and allows `call` only with parent-enforced read-only verification (`ModToolRegistry.java#269`); invoking a `MUTATING` dynamic mod tool fails atomically with `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#963`).
 - Forbids `savePath` on `beacon_screenshot` and `saveToMcpDir: true` on `beacon_bytecode_export`.
-- Forbids recursive calls to `beacon_eval` or `beacon_run`.
+- Forbids recursive calls to `beacon_eval` or `beacon_run`, forbids `beacon_list_instances`, and forbids `instanceId` on any inner tool call.
 
 ---
 
@@ -90,13 +92,14 @@ Executes a multi-step `async` JavaScript body inside the isolated sandbox proces
 
 | Parameter | Default | Description |
 |---|---|---|
-| `code` | required | `async` JS function body (max `65536` chars, `ptc-runtime.mjs#676`) |
+| `code` | required | `async` JS function body (max `65536` chars, `ptc-runtime.mjs#672`) |
+| `instanceId` | - | Optional target Beacon instance ID (required when multiple instances are registered; pins all inner calls and isolates `state`) |
 | `sources` / `observeParams` | - | Pre-fetches one `beacon/observe` snapshot before execution |
 | `timeoutMs` | `10000` | Hard timeout (`100..60000` ms; terminates sandbox with `SIGKILL`) |
 | `maxToolCalls` | `64` | Per-run tool call budget (`1..256`) |
 | `maxOutputChars` | `16000` | JSON character cap for the returned value (`500..64000`; truncated preview beyond cap) |
 | `maxLogEntries` | `50` | Maximum captured `console` entries (`0..200`) |
-| `resetState` / `persistState` | `false` / `true` | Cross-call in-memory `state`; persisted only when execution succeeds and size `<= 256 KB` |
+| `resetState` / `persistState` | `false` / `true` | Cross-call in-memory `state` scoped to the pinned instance; persisted only when execution succeeds and size `<= 256 KB` |
 | `autoReleaseInputs` | `true` | Automatically releases AI-held inputs on completion, error, or timeout when not aborted |
 | `manageSession` | `true` | Calls `begin` on the first `MUTATING` call, renews every `5s` (TTL `15s`), and calls `end` on exit |
 
@@ -116,8 +119,8 @@ Return a concise summary object instead of raw large snapshots so intermediate d
 
 ## Isolation & Error Boundaries
 
-- The sandbox spawns via `node --permission --input-type=module` with an empty `env: {}` (`ptc-runtime.mjs#702`), so it cannot read `BEACON_IPC_TOKEN` or host environment variables.
+- The sandbox spawns via `node --permission --input-type=module` with a tokenless minimal environment (`buildSandboxEnv()` returns `{}` on POSIX and only `SystemRoot`/`WINDIR` when present on Windows, `ptc-runtime.mjs#721`, `ptc-runtime.mjs#1257`), so it cannot read `BEACON_IPC_TOKEN` or user environment variables.
 - User code runs inside a `node:vm` context with `codeGeneration` and dynamic `import()` disabled, blocking globals such as `process`, `require`, `fs`, `fetch`, and `WebSocket`.
 - On `AI_CONTROL_ABORTED`, the parent immediately sends `SIGKILL` to the sandbox and skips `releaseAllInputs` (the Mod abort flow already releases held inputs).
-- **Sandbox error codes**: in addition to standard RPC error codes, `ptc-runtime.mjs` raises `PTC_TIMEOUT` (`ptc-runtime.mjs#804`), `PTC_BUDGET_EXCEEDED` (`ptc-runtime.mjs#893`), and `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#935`, `ptc-runtime.mjs#1106`).
+- **Sandbox error codes**: in addition to standard RPC error codes, `ptc-runtime.mjs` raises `PTC_TIMEOUT` (`ptc-runtime.mjs#819`), `PTC_BUDGET_EXCEEDED` (`ptc-runtime.mjs#915`), and `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#963`, `ptc-runtime.mjs#1136`).
 - **Known boundary**: Node 24 `--permission` blocks filesystem, child processes, workers, and native addons, but does not provide a separate network permission flag; network isolation relies on `node:vm`, blocked network globals, and the tokenless empty environment.
