@@ -1,5 +1,10 @@
 #version 330
 
+/*
+ * Copyright (c) 2026 YueBao, Akkariin (FallenCrystal), NotEnoughMinecraft contributors
+ * SPDX-License-Identifier: MIT
+ */
+
 uniform sampler2D InSampler;
 
 layout(std140) uniform SamplerInfo {

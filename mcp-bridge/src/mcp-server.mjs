@@ -1,3 +1,8 @@
+/*
+ * Copyright (c) 2026 YueBao, Akkariin (FallenCrystal), NotEnoughMinecraft contributors
+ * SPDX-License-Identifier: MIT
+ */
+
 import { IpcRpcError } from "./ipc-client.mjs";
 import { createSingleInstanceManager } from "./instance-manager.mjs";
 

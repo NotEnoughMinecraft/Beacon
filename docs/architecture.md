@@ -26,14 +26,14 @@ flowchart LR
   Exec -->|"Minecraft 主线程 / Tick"| Game["Minecraft Client"]
 ```
 
-1. **自动发现与多实例保活（`RuntimeDiscoveryFile.java#47`、`instance-manager.mjs#221`）**：Mod 启动后将 `pid`、`displayName`、`host`、`port`、`token`、`authEnabled`、`modVersion`、`minecraftVersion` 写入 `<gameDir>/config/beacon-runtime.json`，停止时清理。本地 `InstanceManager` 支持注册多个工作目录/发现文件并周期性执行 `GET /health` 探测保活（发现文件缺失时不会回退到默认端口 `25580`），而 Relay 仍保持一对一配对。
-2. **嵌入 HTTP/1.1 IPC（`IpcServer.java#32`）**：默认监听 `127.0.0.1:25580`，使用 Java 25 virtual threads；`/rpc` 强制常量时间 Bearer Token 校验，`GET /health` 返回含 `displayName`（`IpcServer.java#90`、`IpcServer.java#180`）的运行态与安全快照。
-3. **非阻塞线程编组（`ClientThreadExecutor.java#70`）**：渲染与交互逻辑投递至 Minecraft 客户端线程；按键保持、拖拽、聊天反馈采集、`beacon/wait_until` 等耗时操作通过守护调度器（`ClientThreadExecutor.java#125`）或 `ClientTickEvents.END_CLIENT_TICK`（`BeaconClient.java#131`）异步完成，不阻塞客户端主线程。
-4. **统一分发与错误码（`RpcDispatcher.java#80`、`RpcDispatcher.java#140`）**：按 `ControlMode.READ_ONLY` / `ControlMode.MUTATING` 统一接入 `SafetyController`，并将领域异常与超时归一化为 `RpcErrorCode`（14 个标准错误码）。
+1. **自动发现与多实例保活（`RuntimeDiscoveryFile.java#52`、`instance-manager.mjs#226`）**：Mod 启动后将 `pid`、`displayName`、`host`、`port`、`token`、`authEnabled`、`modVersion`、`minecraftVersion` 写入 `<gameDir>/config/beacon-runtime.json`，停止时清理。本地 `InstanceManager` 支持注册多个工作目录/发现文件并周期性执行 `GET /health` 探测保活（发现文件缺失时不会回退到默认端口 `25580`），而 Relay 仍保持一对一配对。
+2. **嵌入 HTTP/1.1 IPC（`IpcServer.java#37`）**：默认监听 `127.0.0.1:25580`，使用 Java 25 virtual threads；`/rpc` 强制常量时间 Bearer Token 校验，`GET /health` 返回含 `displayName`（`IpcServer.java#95`、`IpcServer.java#185`）的运行态与安全快照。
+3. **非阻塞线程编组（`ClientThreadExecutor.java#75`）**：渲染与交互逻辑投递至 Minecraft 客户端线程；按键保持、拖拽、聊天反馈采集、`beacon/wait_until` 等耗时操作通过守护调度器（`ClientThreadExecutor.java#130`）或 `ClientTickEvents.END_CLIENT_TICK`（`BeaconClient.java#136`）异步完成，不阻塞客户端主线程。
+4. **统一分发与错误码（`RpcDispatcher.java#85`、`RpcDispatcher.java#145`）**：按 `ControlMode.READ_ONLY` / `ControlMode.MUTATING` 统一接入 `SafetyController`，并将领域异常与超时归一化为 `RpcErrorCode`（14 个标准错误码）。
 
 ## 多版本兼容设计（`BeaconCompat`）
 
-`BeaconCompat.java#37` 集中封装了 26.1–26.4 之间的编译期差异，由四个子项目的 `PlatformCompat` 实现，共享源码通过 `version-project.gradle#27` 按维度组合：
+`BeaconCompat.java#42` 集中封装了 26.1–26.4 之间的编译期差异，由四个子项目的 `PlatformCompat` 实现，共享源码通过 `version-project.gradle#32` 按维度组合：
 
 | 兼容维度 | 分组目录 | 对应版本 | 主要差异 |
 |---|---|---|---|
@@ -56,14 +56,14 @@ stateDiagram-v2
   ABORTED --> IDLE: 仅玩家手动 /beacon unlock
 ```
 
-- **滚动租约（`SafetyController.java#164`）**：任意 `MUTATING` RPC（显式 `end` / `release` 除外）会进入 `ACTIVE_CONTROL` 并刷新滚动租约（默认 `15000` ms，上限 `30000` ms），期间可跨多步工具调用维持连贯的防干扰状态。
-- **单向暂停锁（`SafetyController.java#308`、`SafetyController.java#329`）**：玩家按下暂停热键（默认 `F8`，`BeaconKeyMappings.java#18`）或执行 `/beacon abort` 后进入 `ABORTED`，立即取消租约并释放按键。**没有任何 MCP 工具、RPC 方法或快捷键切换能够解除 `ABORTED`**；恢复必须由玩家手动执行 `/beacon unlock`，而 `READ_ONLY` 工具（含 `beacon_observe`、`beacon_wait_until`、`beacon_eval`）保持可用。
-- **可视化叠加层（`SafetyOverlayRenderer.java#107`）**：`ACTIVE_CONTROL` 渲染青紫流光 GPU `PostChain` 边框、原生分辨率 SDF 全息光标与顶部毛玻璃状态卡片（`SafetyOverlayRenderer.java#267`）；`ABORTED` 切换为琥珀色提示（`SafetyOverlayRenderer.java#365`）。着色器不可用时自动退回 2D 边框与光标。`ScreenshotService` 默认在截图中抑制该叠加层（`includeOverlay: false`）。
-- **无抢占鼠标与后台运行（`BeaconRuntime.java#55`、`BeaconRuntime.java#153`）**：控制期间可抑制 OS 光标抓取/瞬移、隔离本地键鼠轮询并保持后台不暂停；控制结束或中止时自动释放虚拟输入，若游戏窗口此时仍聚焦于世界内则恢复宿主相对鼠标锁定（`BeaconRuntime.java#188`）。
+- **滚动租约（`SafetyController.java#169`）**：任意 `MUTATING` RPC（显式 `end` / `release` 除外）会进入 `ACTIVE_CONTROL` 并刷新滚动租约（默认 `15000` ms，上限 `30000` ms），期间可跨多步工具调用维持连贯的防干扰状态。
+- **单向暂停锁（`SafetyController.java#313`、`SafetyController.java#334`）**：玩家按下暂停热键（默认 `F8`，`BeaconKeyMappings.java#23`）或执行 `/beacon abort` 后进入 `ABORTED`，立即取消租约并释放按键。**没有任何 MCP 工具、RPC 方法或快捷键切换能够解除 `ABORTED`**；恢复必须由玩家手动执行 `/beacon unlock`，而 `READ_ONLY` 工具（含 `beacon_observe`、`beacon_wait_until`、`beacon_eval`）保持可用。
+- **可视化叠加层（`SafetyOverlayRenderer.java#112`）**：`ACTIVE_CONTROL` 渲染青紫流光 GPU `PostChain` 边框、原生分辨率 SDF 全息光标与顶部毛玻璃状态卡片（`SafetyOverlayRenderer.java#272`）；`ABORTED` 切换为琥珀色提示（`SafetyOverlayRenderer.java#370`）。着色器不可用时自动退回 2D 边框与光标。`ScreenshotService` 默认在截图中抑制该叠加层（`includeOverlay: false`）。
+- **无抢占鼠标与后台运行（`BeaconRuntime.java#60`、`BeaconRuntime.java#158`）**：控制期间可抑制 OS 光标抓取/瞬移、隔离本地键鼠轮询并保持后台不暂停；控制结束或中止时自动释放虚拟输入，若游戏窗口此时仍聚焦于世界内则恢复宿主相对鼠标锁定（`BeaconRuntime.java#193`）。
 
 ## 相关模块边界
 
-- **虚拟视口（`ViewportController.java#15`）**：允许独立于物理窗口尺寸设置渲染分辨率（`320..3840` × `240..2160`）与 `guiScale` 覆盖，在最小化或超过 Xvfb 分辨率时仍可按目标尺寸渲染与截图。
-- **隔离命令补全（`CommandCompletionService.java#130`、`MixinClientPacketListener.java#24`）**：使用独立请求 ID 段与 `ThreadLocal` 拦截会话，向服务端发起 `ASK_SERVER` 或直连补全请求时不会污染玩家打开的聊天框建议。
-- **动态模组工具注册**：第三方模组通过 `ModToolRegistry` 或 Fabric `"beacon"` entrypoint（`ModToolRegistrar`、`BeaconClient.java#150`）在运行时注册工具定义与 `ControlMode`，由单一 `beacon_mod_tool` 工具暴露（`list` / `describe` / `call`）；不再内置固定第三方模组适配器。
+- **虚拟视口（`ViewportController.java#20`）**：允许独立于物理窗口尺寸设置渲染分辨率（`320..3840` × `240..2160`）与 `guiScale` 覆盖，在最小化或超过 Xvfb 分辨率时仍可按目标尺寸渲染与截图。
+- **隔离命令补全（`CommandCompletionService.java#135`、`MixinClientPacketListener.java#29`）**：使用独立请求 ID 段与 `ThreadLocal` 拦截会话，向服务端发起 `ASK_SERVER` 或直连补全请求时不会污染玩家打开的聊天框建议。
+- **动态模组工具注册**：第三方模组通过 `ModToolRegistry` 或 Fabric `"beacon"` entrypoint（`ModToolRegistrar`、`BeaconClient.java#155`）在运行时注册工具定义与 `ControlMode`，由单一 `beacon_mod_tool` 工具暴露（`list` / `describe` / `call`）；不再内置固定第三方模组适配器。
 - **PTC 与表达式系统**：详见 [.agents/skills/beacon/references/ptc-and-expressions.md](../.agents/skills/beacon/references/ptc-and-expressions.md)。

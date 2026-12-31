@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+/*
+ * Copyright (c) 2026 YueBao, Akkariin (FallenCrystal), NotEnoughMinecraft contributors
+ * SPDX-License-Identifier: MIT
+ */
+
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";

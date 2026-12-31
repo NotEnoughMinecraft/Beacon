@@ -14,9 +14,9 @@ flowchart LR
   Mod -->|"beacon/wait_until"| Tick["END_CLIENT_TICK Waiter"]
 ```
 
-- **Mod side (Java 25)**: `ObserveService.java#92` captures consistent multi-section snapshots within a single client tick, and `WaitUntilService.java#62` provides zero-reflection tick-driven condition waiting powered by `ReadOnlyExpr`.
-- **Bridge side (Node.js)**: `ptc-runtime.mjs#631` executes `beacon_eval` (read-only expression) and `beacon_run` (multi-step async orchestration) in a minimal-environment isolated process, keeping intermediate data in sandbox memory and returning only a compact result plus up to `4` attached screenshots.
-- **Instance pinning**: Pass optional `instanceId` on `beacon_eval` or `beacon_run` itself (omitted only when a single instance is registered). All inner calls (including `sources` prefetch, `beacon.*` helpers, managed session calls, and cleanup) execute against that single pinned instance, persistent `state` is isolated per instance, `beacon_list_instances` is blocked inside PTC, and passing `instanceId` to any tool inside PTC fails with `INVALID_PARAMS` (`ptc-runtime.mjs#904`, `ptc-runtime.mjs#907`).
+- **Mod side (Java 25)**: `ObserveService.java#97` captures consistent multi-section snapshots within a single client tick, and `WaitUntilService.java#67` provides zero-reflection tick-driven condition waiting powered by `ReadOnlyExpr`.
+- **Bridge side (Node.js)**: `ptc-runtime.mjs#636` executes `beacon_eval` (read-only expression) and `beacon_run` (multi-step async orchestration) in a minimal-environment isolated process, keeping intermediate data in sandbox memory and returning only a compact result plus up to `4` attached screenshots.
+- **Instance pinning**: Pass optional `instanceId` on `beacon_eval` or `beacon_run` itself (omitted only when a single instance is registered). All inner calls (including `sources` prefetch, `beacon.*` helpers, managed session calls, and cleanup) execute against that single pinned instance, persistent `state` is isolated per instance, `beacon_list_instances` is blocked inside PTC, and passing `instanceId` to any tool inside PTC fails with `INVALID_PARAMS` (`ptc-runtime.mjs#909`, `ptc-runtime.mjs#912`).
 
 ---
 
@@ -26,20 +26,20 @@ Captures multiple read-only sections inside a single Minecraft client tick, elim
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `include` | `string[]` | `["player","world","screen","safety"]` | Sections: `player`, `world`, `blocks`, `inventory`, `screen`, `chat`, `packets`, `performance`, `safety` (`ObserveService.java#36`) |
+| `include` | `string[]` | `["player","world","screen","safety"]` | Sections: `player`, `world`, `blocks`, `inventory`, `screen`, `chat`, `packets`, `performance`, `safety` (`ObserveService.java#41`) |
 | `entityRadius` / `entityLimit` / `entityType` | `number` / `integer` / `string` | `32` / `50` / - | Entity query bounds (radius `1..128`, limit `1..500`) and substring type filter |
 | `blockRadius` / `blockCenter` / `blockFrom` / `blockTo` | `integer` / `{x,y,z}` | `3` / - | Block query region (radius `0..8`, max bounding-box volume `4096`) |
 | `excludeAir` / `blockFilter` / `blockLimit` | `boolean` / `string` / `integer` | `false` / - / `256` | Block filtering and entry limit (`1..512`) |
 | `chatSinceSeq` / `chatLimit` | `integer` | `0` / `20` | Incremental chat read (limit `500`) |
 | `packetSinceSeq` / `packetLimit` / `packetDirection` / `packetFilter` | `integer` / `string` | `0` / `50` / `"ALL"` / - | Incremental packet read (limit `1000`) |
 
-Top-level fields always include `timestampMs`, `inWorld`, `gameTime`, `latestChatSeq`, and `latestPacketSeq`. On menu screens (`inWorld: false`), `gameTime`, `player`, `world`, `blocks`, and `inventory` are `null`, while the remaining sections return normally (`ObserveService.java#101-184`).
+Top-level fields always include `timestampMs`, `inWorld`, `gameTime`, `latestChatSeq`, and `latestPacketSeq`. On menu screens (`inWorld: false`), `gameTime`, `player`, `world`, `blocks`, and `inventory` are `null`, while the remaining sections return normally (`ObserveService.java#106-189`).
 
 ---
 
 ## 2. `beacon_wait_until` (`READ_ONLY`)
 
-Attached to `ClientTickEvents.END_CLIENT_TICK` (`WaitUntilService.java#175`). On registration, it parses `ReadOnlyExpr` and statically computes `referencedSections()` (`ReadOnlyExpr.java#106`) so **only referenced sections are sampled**, evaluating immediately on tick 0.
+Attached to `ClientTickEvents.END_CLIENT_TICK` (`WaitUntilService.java#180`). On registration, it parses `ReadOnlyExpr` and statically computes `referencedSections()` (`ReadOnlyExpr.java#111`) so **only referenced sections are sampled**, evaluating immediately on tick 0.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -56,10 +56,10 @@ Responses always include `matched`, `reason` (`MATCHED` / `ABORTED` / `TIMEOUT`)
 
 ### `ReadOnlyExpr` Rules & Built-In Functions
 
-- **Limits** (`ReadOnlyExpr.java#28-31`): no reflection, no loops; max length `4096` chars, max nesting depth `24`, max `2000` evaluation steps per tick, max `16` arguments per function call.
+- **Limits** (`ReadOnlyExpr.java#33-36`): no reflection, no loops; max length `4096` chars, max nesting depth `24`, max `2000` evaluation steps per tick, max `16` arguments per function call.
 - **Syntax**: numbers, single/double-quoted strings, booleans, `null`, arrays, objects; arithmetic, comparison, short-circuit logical, unary, and ternary operators; null-safe property navigation (missing paths evaluate to `null` rather than throwing).
-- **Built-in variables** (`ReadOnlyExpr.java#883`): `inWorld`, `gameTime`, `ticks`, `elapsedMs`, `startChatSeq`, `startPacketSeq`, `startGameTime`, and each snapshot section name.
-- **Built-in functions** (`ReadOnlyExpr.java#941-1093`):
+- **Built-in variables** (`ReadOnlyExpr.java#888`): `inWorld`, `gameTime`, `ticks`, `elapsedMs`, `startChatSeq`, `startPacketSeq`, `startGameTime`, and each snapshot section name.
+- **Built-in functions** (`ReadOnlyExpr.java#946-1098`):
   - Math: `abs`, `sqrt`, `floor`, `ceil`, `round`, `clamp`, `min`, `max`
   - Geometry: `dist`, `distXZ` (accept `{x,y,z}` or `[x,y,z]`)
   - Strings & collections: `len`, `contains` (case-insensitive for strings), `startsWith`, `endsWith`, `lower`, `upper`
@@ -77,10 +77,10 @@ Evaluates a single JavaScript expression inside the isolated sandbox process (`a
 - `sources` / `observeParams` (optional): pre-runs `beacon/observe` and injects matching top-level variables (plus aliases `inv`, `perf`, and full `data`).
 - Defaults & bounds: `timeoutMs: 5000` (`100..15000`), `maxToolCalls: 16` (`1..64`), `maxOutputChars: 16000` (`500..64000`).
 
-**Read-only allowlist** (`ptc-runtime.mjs#14`, `ptc-runtime.mjs#1133`):
+**Read-only allowlist** (`ptc-runtime.mjs#19`, `ptc-runtime.mjs#1138`):
 - Permits only allowlisted read-only tools; `beacon_logs_copy` and `beacon_list_instances` are excluded.
 - `beacon_viewport`, `beacon_runtime_control`, and `beacon_options_control` permit only `action: "get"`.
-- `beacon_mod_tool` permits `list` and `describe`, and allows `call` only with parent-enforced read-only verification (`ModToolRegistry.java#269`); invoking a `MUTATING` dynamic mod tool fails atomically with `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#963`).
+- `beacon_mod_tool` permits `list` and `describe`, and allows `call` only with parent-enforced read-only verification (`ModToolRegistry.java#274`); invoking a `MUTATING` dynamic mod tool fails atomically with `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#968`).
 - Forbids `savePath` on `beacon_screenshot` and `saveToMcpDir: true` on `beacon_bytecode_export`.
 - Forbids recursive calls to `beacon_eval` or `beacon_run`, forbids `beacon_list_instances`, and forbids `instanceId` on any inner tool call.
 
@@ -92,7 +92,7 @@ Executes a multi-step `async` JavaScript body inside the isolated sandbox proces
 
 | Parameter | Default | Description |
 |---|---|---|
-| `code` | required | `async` JS function body (max `65536` chars, `ptc-runtime.mjs#672`) |
+| `code` | required | `async` JS function body (max `65536` chars, `ptc-runtime.mjs#677`) |
 | `instanceId` | - | Optional target Beacon instance ID (required when multiple instances are registered; pins all inner calls and isolates `state`) |
 | `sources` / `observeParams` | - | Pre-fetches one `beacon/observe` snapshot before execution |
 | `timeoutMs` | `10000` | Hard timeout (`100..60000` ms; terminates sandbox with `SIGKILL`) |
@@ -113,14 +113,14 @@ Return a concise summary object instead of raw large snapshots so intermediate d
 - **Dynamic mod tools**: `beacon.modTool(args)` delegates to `beacon_mod_tool` (`list`, `describe`, `call`). Read-only tools run in both `eval` and `run` without starting a control session; `MUTATING` tools are blocked in `eval` with `READ_ONLY_VIOLATION` and trigger managed session tracking and safety enforcement in `run`.
 - **Argument & null handling**: Shortcut helpers validate parameter types strictly rather than coercing objects to strings or `null` to `0`, and accept either positional or schema-matching object forms for `waitUntil`, `commandComplete`, `lookAt`, `clickWidget`, `setText`, `focusWidget`, `typeText`, and `chatSend` (while `hotbar`, `attack`, `interact`, and `clickSlot` require finite numbers). Optional fields whose JSON Schema omits `"null"` treat `null` as omitted, whereas explicitly nullable schema fields (such as runtime override fields) preserve `null` and required fields reject `null` with `INVALID_PARAMS`.
 
-*Passing `attach: true` to `screenshot` or `screen` (or calling `attachImage`) emits the PNG as an MCP `image` content block while keeping only metadata and `imageId` in the JS object (up to `4` images per run, `ptc-runtime.mjs#6`).*
+*Passing `attach: true` to `screenshot` or `screen` (or calling `attachImage`) emits the PNG as an MCP `image` content block while keeping only metadata and `imageId` in the JS object (up to `4` images per run, `ptc-runtime.mjs#11`).*
 
 ---
 
 ## Isolation & Error Boundaries
 
-- The sandbox spawns via `node --permission --input-type=module` with a tokenless minimal environment (`buildSandboxEnv()` returns `{}` on POSIX and only `SystemRoot`/`WINDIR` when present on Windows, `ptc-runtime.mjs#721`, `ptc-runtime.mjs#1257`), so it cannot read `BEACON_IPC_TOKEN` or user environment variables.
+- The sandbox spawns via `node --permission --input-type=module` with a tokenless minimal environment (`buildSandboxEnv()` returns `{}` on POSIX and only `SystemRoot`/`WINDIR` when present on Windows, `ptc-runtime.mjs#726`, `ptc-runtime.mjs#1262`), so it cannot read `BEACON_IPC_TOKEN` or user environment variables.
 - User code runs inside a `node:vm` context with `codeGeneration` and dynamic `import()` disabled, blocking globals such as `process`, `require`, `fs`, `fetch`, and `WebSocket`.
 - On `AI_CONTROL_ABORTED`, the parent immediately sends `SIGKILL` to the sandbox and skips `releaseAllInputs` (the Mod abort flow already releases held inputs).
-- **Sandbox error codes**: in addition to standard RPC error codes, `ptc-runtime.mjs` raises `PTC_TIMEOUT` (`ptc-runtime.mjs#819`), `PTC_BUDGET_EXCEEDED` (`ptc-runtime.mjs#915`), and `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#963`, `ptc-runtime.mjs#1136`).
+- **Sandbox error codes**: in addition to standard RPC error codes, `ptc-runtime.mjs` raises `PTC_TIMEOUT` (`ptc-runtime.mjs#824`), `PTC_BUDGET_EXCEEDED` (`ptc-runtime.mjs#920`), and `READ_ONLY_VIOLATION` (`ptc-runtime.mjs#968`, `ptc-runtime.mjs#1141`).
 - **Known boundary**: Node 24 `--permission` blocks filesystem, child processes, workers, and native addons, but does not provide a separate network permission flag; network isolation relies on `node:vm`, blocked network globals, and the tokenless empty environment.

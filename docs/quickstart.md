@@ -11,7 +11,7 @@
 | `:mc26_3` | `26.3` (`~26.3`) | `0.165.0+26.3` | SDL3 | 26.2+ `Gui` / legacy `Slot` | `0.19.3` |
 | `:mc26_4` | `26.4` (`~26.4`) | `0.169.4+26.4` | SDL3 | 26.2+ `Gui` / 26.4 `SlotWidget` | `0.20.0` |
 
-*版本定义见 `gradle.properties` 与 `versions/26.1`–`26.4/gradle.properties`；兼容层契约见 `BeaconCompat.java#37`。*
+*版本定义见 `gradle.properties` 与 `versions/26.1`–`26.4/gradle.properties`；兼容层契约见 `BeaconCompat.java#42`。*
 
 ## 环境要求与构建
 
@@ -32,7 +32,7 @@ cd mcp-bridge && npm test
 xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew :mc26_4:runAutoTestClient --no-daemon
 ```
 
-> `:mc26_x:runAutoTestClient` 会自动设置静音环境变量（`ALSOFT_DRIVERS=null`、`SDL_AUDIO_DRIVER=dummy`）并将 `run-test-26.x/config/beacon.json` 中的 `autoTest` 与 `autoTestExit` 设为 `true`（`version-project.gradle#136-156`）。在任务之外通过 `xvfb-run` 启动客户端时，请手动传入相同环境变量以避免占用宿主音频设备。
+> `:mc26_x:runAutoTestClient` 会自动设置静音环境变量（`ALSOFT_DRIVERS=null`、`SDL_AUDIO_DRIVER=dummy`）并将 `run-test-26.x/config/beacon.json` 中的 `autoTest` 与 `autoTestExit` 设为 `true`（`version-project.gradle#150-170`）。在任务之外通过 `xvfb-run` 启动客户端时，请手动传入相同环境变量以避免占用宿主音频设备。
 
 ## 接入 MCP Bridge
 
@@ -54,7 +54,7 @@ node <Beacon仓库路径>/mcp-bridge/src/index.mjs \
   --probe-interval-ms 5000
 ```
 
-> 本地 MCP 支持多工作目录注册、去重与后台保活探测（`instance-manager.mjs#70`、`instance-manager.mjs#221`）；未找到发现文件时不会回退到默认端口 `25580`。**Relay MCP 保持一对一配对**。
+> 本地 MCP 支持多工作目录注册、去重与后台保活探测（`instance-manager.mjs#75`、`instance-manager.mjs#226`）；未找到发现文件时不会回退到默认端口 `25580`。**Relay MCP 保持一对一配对**。
 
 MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 
@@ -91,16 +91,16 @@ MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 | `--bytecode-dir <dir>` | `BEACON_MCP_BYTECODE_DIR` | `beacon_bytecode_export` 落盘目录（默认 `<workspace>/beacon-bytecode`） |
 | `--timeout-ms <ms>` | `BEACON_BRIDGE_TIMEOUT_MS` | HTTP 默认超时时间（毫秒，默认 `15000`） |
 
-*解析逻辑见 `index.mjs#10`、`instance-manager.mjs#70` 与 `tools.mjs#68`。*
+*解析逻辑见 `index.mjs#15`、`instance-manager.mjs#75` 与 `tools.mjs#73`。*
 
 ## 客户端配置（`config/beacon.json`）
 
-客户端 Mod **仅**通过 `<gameDir>/config/beacon.json` 与游戏内配置界面（`/beacon config` 或 **Options → Beacon...**）配置，不读取任何 `-Dbeacon.*` JVM 系统属性或环境变量（`BeaconConfig.java#20-26`）。
+客户端 Mod **仅**通过 `<gameDir>/config/beacon.json` 与游戏内配置界面（`/beacon config` 或 **Options → Beacon...**）配置，不读取任何 `-Dbeacon.*` JVM 系统属性或环境变量（`BeaconConfig.java#25-31`）。
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `displayName` | `""` | 实例显示名称（多实例时供 AI 向用户展示；留空则回退到玩家名或 `"Beacon"`） |
-| `host` / `port` | `"127.0.0.1"` / `25580` | 嵌入 IPC 监听地址；`port: 0` 使用随机端口，修改后保存会热重启 IPC（`BeaconClient.java#212`） |
+| `host` / `port` | `"127.0.0.1"` / `25580` | 嵌入 IPC 监听地址；`port: 0` 使用随机端口，修改后保存会热重启 IPC（`BeaconClient.java#217`） |
 | `token` | `""` | 静态 Bearer Token；留空则每次启动生成随机 Token 并写入 `config/beacon-runtime.json` |
 | `authEnabled` | `true` | 是否要求 `/rpc` 携带 `Authorization: Bearer <token>` |
 | `abortKey` | `"F8"` | 展示用暂停快捷键标签（与游戏内 `key.beacon.abort_ai` 绑定同步） |
@@ -113,11 +113,11 @@ MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 
 ## 玩家安全控制
 
-- **暂停热键**：默认 `F8`（`key.beacon.abort_ai`，见 `BeaconKeyMappings.java#18`，可在按键绑定中修改且受保护禁止 MCP 修改或触发）。
-- **控制中状态**：任意 `MUTATING` 调用或控制会话都会激活滚动租约，客户端显示 GPU 着色器流光边框、全息虚拟光标与顶部毛玻璃状态卡片（着色器不可用时回退 2D 边框/光标，`SafetyOverlayRenderer.java#107`），并隔离本地键鼠干扰。
-- **暂停与解锁**：按下 `F8` 或执行 `/beacon abort` 会立即暂停 AI 控制并释放按住的按键；此后所有 `MUTATING` MCP 调用返回 `AI_CONTROL_ABORTED`，**只读工具仍可用**。**不存在任何 MCP 解锁接口，也不支持再按一次 `F8` 切换解锁**——恢复控制必须由玩家手动执行 `/beacon unlock`（`SafetyController.java#28-30`、`SafetyController.java#329`）。
+- **暂停热键**：默认 `F8`（`key.beacon.abort_ai`，见 `BeaconKeyMappings.java#23`，可在按键绑定中修改且受保护禁止 MCP 修改或触发）。
+- **控制中状态**：任意 `MUTATING` 调用或控制会话都会激活滚动租约，客户端显示 GPU 着色器流光边框、全息虚拟光标与顶部毛玻璃状态卡片（着色器不可用时回退 2D 边框/光标，`SafetyOverlayRenderer.java#112`），并隔离本地键鼠干扰。
+- **暂停与解锁**：按下 `F8` 或执行 `/beacon abort` 会立即暂停 AI 控制并释放按住的按键；此后所有 `MUTATING` MCP 调用返回 `AI_CONTROL_ABORTED`，**只读工具仍可用**。**不存在任何 MCP 解锁接口，也不支持再按一次 `F8` 切换解锁**——恢复控制必须由玩家手动执行 `/beacon unlock`（`SafetyController.java#33-35`、`SafetyController.java#334`）。
 
-### 客户端命令（`BeaconCommands.java#37`）
+### 客户端命令（`BeaconCommands.java#42`）
 
 | 命令 | 作用 |
 |---|---|
@@ -136,4 +136,4 @@ MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 -javaagent:<path-to>/beacon-1.0.0+mc26.x.jar
 ```
 
-未挂载时 Beacon 正常运行，`beacon_bytecode_patch` 会返回 `BYTECODE_MODIFY_UNAVAILABLE` 并说明 JVM 限制（即使已挂载，`redefineClasses` 也不允许增删字段/方法或改动继承结构，见 `BeaconAgent.java#44`、`BytecodeService.java#137`）。
+未挂载时 Beacon 正常运行，`beacon_bytecode_patch` 会返回 `BYTECODE_MODIFY_UNAVAILABLE` 并说明 JVM 限制（即使已挂载，`redefineClasses` 也不允许增删字段/方法或改动继承结构，见 `BeaconAgent.java#49`、`BytecodeService.java#142`）。

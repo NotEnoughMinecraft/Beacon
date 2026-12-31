@@ -1,3 +1,8 @@
+/*
+ * Copyright (c) 2026 YueBao, Akkariin (FallenCrystal), NotEnoughMinecraft contributors
+ * SPDX-License-Identifier: MIT
+ */
+
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { IpcRpcError } from "./ipc-client.mjs";

@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+/*
+ * Copyright (c) 2026 YueBao, Akkariin (FallenCrystal), NotEnoughMinecraft contributors
+ * SPDX-License-Identifier: MIT
+ */
+
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInstanceManager, resolveInstanceConfigs, resolveProbeIntervalMs } from "./instance-manager.mjs";

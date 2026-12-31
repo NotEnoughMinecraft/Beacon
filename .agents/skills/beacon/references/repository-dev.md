@@ -11,11 +11,11 @@ The agent decides the implementation approach and validation command order; comp
 
 ## Safety & Configuration Invariants
 
-- Do not weaken R5 safety guarantees: never add any MCP, RPC, or hotkey interface that automatically clears the `ABORTED` state; unlocking must remain restricted to the player manually running `/beacon unlock` (`SafetyController.java#329`).
+- Do not weaken R5 safety guarantees: never add any MCP, RPC, or hotkey interface that automatically clears the `ABORTED` state; unlocking must remain restricted to the player manually running `/beacon unlock` (`SafetyController.java#334`).
 - Do not make the client mod read `-Dbeacon.*` JVM properties or environment variables; manage all client configuration through `config/beacon.json` and the in-game config screen, updating defaults, bounds validation, and both English and Chinese localization files when changing options.
 - When adding or modifying MCP tools or RPC methods, keep tool schemas, `instanceId` routing semantics (optional when one instance is registered, forbidden when multiple are registered, disallowed inside PTC tool calls), control modes (`READ_ONLY` / `MUTATING`), PTC allowlists and facade methods, resource definitions, `references/ptc-and-expressions.md`, and `docs/tools.md` in sync.
 - Keep instance identity consistent: each client reports its sanitized `displayName` via `config/beacon.json`, `beacon-runtime.json`, and `/health`; the local bridge manages multi-work-dir discovery and keep-alive probing (never falling back to the default port when a configured runtime file is missing), while the relay server remains one-to-one paired per session.
-- Do not add hardcoded MCP tools or reflective adapters for specific third-party mods; expose mod-specific capabilities dynamically through `ModToolRegistry` (and the `beacon` Fabric entrypoint contract in `ModToolRegistrar.java`), ensuring each registered tool declares an accurate `ControlMode` so R5 safety and read-only enforcement apply atomically (`ModToolRegistry.java#258`).
+- Do not add hardcoded MCP tools or reflective adapters for specific third-party mods; expose mod-specific capabilities dynamically through `ModToolRegistry` (and the `beacon` Fabric entrypoint contract in `ModToolRegistrar.java`), ensuring each registered tool declares an accurate `ControlMode` so R5 safety and read-only enforcement apply atomically (`ModToolRegistry.java#263`).
 
 ## Validation & Documentation Checks
 

@@ -12,7 +12,7 @@ The agent decides which tools and orchestration patterns to use. Follow the base
 ## Source Code & Documentation
 
 - **Repository**: `https://github.com/NotEnoughMinecraft/Beacon` (or the user's local Beacon checkout/workspace, if present).
-- Inline source markers used across this skill and its `references/` files (formatted as `FileName.ext#line`, such as `SafetyController.java#329` or `ptc-runtime.mjs#527`) refer to files in that repository rather than files bundled inside this skill directory.
+- Inline source markers used across this skill and its `references/` files (formatted as `FileName.ext#line`, such as `SafetyController.java#334` or `ptc-runtime.mjs#532`) refer to files in that repository rather than files bundled inside this skill directory.
 - Full human-readable documentation (`README.md`, `docs/quickstart.md`, `docs/architecture.md`, and `docs/tools.md`) also resides in that repository or local checkout. This skill is self-contained and does not link to parent directories.
 
 ## Pre-Start Checks

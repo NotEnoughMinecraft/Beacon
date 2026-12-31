@@ -1,3 +1,8 @@
+/*
+ * Copyright (c) 2026 YueBao, Akkariin (FallenCrystal), NotEnoughMinecraft contributors
+ * SPDX-License-Identifier: MIT
+ */
+
 package dev.akkariin.beacon.mixin.network;
 
 import io.netty.channel.ChannelFuture;

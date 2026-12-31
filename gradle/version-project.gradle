@@ -1,3 +1,8 @@
+/*
+ * Copyright (c) 2026 YueBao, Akkariin (FallenCrystal), NotEnoughMinecraft contributors
+ * SPDX-License-Identifier: MIT
+ */
+
 apply plugin: 'net.fabricmc.fabric-loom'
 apply plugin: 'maven-publish'
 
@@ -104,6 +109,9 @@ java {
 }
 
 jar {
+    from(rootProject.file('LICENSE')) {
+        rename { "${it}_${base.archivesName.get()}" }
+    }
     manifest {
         attributes(
             'Premain-Class': 'dev.akkariin.beacon.agent.BeaconAgent',
@@ -111,6 +119,12 @@ jar {
             'Can-Redefine-Classes': 'true',
             'Can-Retransform-Classes': 'true'
         )
+    }
+}
+
+sourcesJar {
+    from(rootProject.file('LICENSE')) {
+        rename { "${it}_${base.archivesName.get()}" }
     }
 }
 
