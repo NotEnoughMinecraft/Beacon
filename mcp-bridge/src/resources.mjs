@@ -51,7 +51,7 @@ export function createResourceRegistry() {
     {
       uri: "beacon://mods",
       name: "Loaded Fabric Mods",
-      description: "All loaded Fabric mods and soft-integration status (AccountSwitch, ViaFabricPlus).",
+      description: "All loaded Fabric mods and dynamic mod tool registry summary.",
       mimeType: "application/json",
       async read(ipcClient) {
         return await ipcClient.callRpc("beacon/mods/list", {});

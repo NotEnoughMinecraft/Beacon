@@ -5,6 +5,8 @@ import dev.akkariin.beacon.command.BeaconCommands;
 import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
 import dev.akkariin.beacon.control.BeaconRuntime;
+import dev.akkariin.beacon.integration.ModToolRegistrar;
+import dev.akkariin.beacon.integration.ModToolRegistry;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.IpcServer;
 import dev.akkariin.beacon.ipc.RelayClient;
@@ -144,6 +146,14 @@ public final class BeaconClient implements ClientModInitializer {
         );
         DebugRpcRegistrar.register(this.dispatcher);
         ServerAndIntegrationRpcRegistrar.register(this.dispatcher);
+
+        for (ModToolRegistrar registrar : FabricLoader.getInstance().getEntrypoints("beacon", ModToolRegistrar.class)) {
+            try {
+                registrar.register(ModToolRegistry.getInstance());
+            } catch (Throwable t) {
+                BeaconMod.LOGGER.error("Failed to run Beacon mod tool registrar entrypoint", t);
+            }
+        }
 
         this.ipcServer = createIpcServer(minecraft);
 

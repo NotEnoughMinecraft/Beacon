@@ -34,9 +34,6 @@ const STRICT_READ_ONLY_TOOLS = new Set([
   "beacon_mixin_audit",
   "beacon_jvm_inspect",
   "beacon_servers_list",
-  "beacon_integrations_status",
-  "beacon_account_list",
-  "beacon_via_versions",
   "beacon_safety_status",
   "beacon_read_skill"
 ]);
@@ -56,8 +53,6 @@ const MUTATING_TOOLS = new Set([
   "beacon_bytecode_patch",
   "beacon_chat_send",
   "beacon_server_connect",
-  "beacon_account_switch",
-  "beacon_via_set_version",
   "beacon_control_session"
 ]);
 
@@ -347,9 +342,7 @@ function buildBeaconApi(mode) {
     viewportGet: () => rpcCall("beacon_viewport", { action: "get" }),
     runtimeGet: () => rpcCall("beacon_runtime_control", { action: "get" }),
     servers: () => rpcCall("beacon_servers_list", {}),
-    integrations: () => rpcCall("beacon_integrations_status", {}),
-    accounts: () => rpcCall("beacon_account_list", {}),
-    viaVersions: () => rpcCall("beacon_via_versions", {}),
+    modTool: (args) => rpcCall("beacon_mod_tool", args),
     safety: () => rpcCall("beacon_safety_status", {}),
     screenshot: (args = {}) => {
       const { attach, ...rest } = args || {};
@@ -512,19 +505,6 @@ function buildBeaconApi(mode) {
       },
       optionsSet: (options) => rpcCall("beacon_options_control", { action: "set", options }),
       serverConnect: (args) => rpcCall("beacon_server_connect", args),
-      accountSwitch: (args) => rpcCall("beacon_account_switch", args),
-      viaSetVersion: (version) => {
-        if (isPlainObject(version)) {
-          if (typeof version.version !== "string") {
-            return Promise.reject(invalidParamsError("Invalid viaSetVersion object: 'version' must be a string. Usage: beacon.viaSetVersion(version) or beacon.viaSetVersion({ version })"));
-          }
-          return rpcCall("beacon_via_set_version", version);
-        }
-        if (typeof version !== "string") {
-          return Promise.reject(invalidParamsError("Invalid viaSetVersion 'version' argument: expected string. Usage: beacon.viaSetVersion(version) or beacon.viaSetVersion({ version })"));
-        }
-        return rpcCall("beacon_via_set_version", { version });
-      },
       bytecodePatch: (args) => rpcCall("beacon_bytecode_patch", args),
       controlSession: (args) => rpcCall("beacon_control_session", args)
     });
@@ -922,7 +902,14 @@ export function createPtcRuntime() {
             totalToolCalls++;
             callCounts[toolName] = (callCounts[toolName] || 0) + 1;
 
-            const toolResult = await toolRegistry.callTool(toolName, toolArgs, ipcClient);
+            const toolResult = await toolRegistry.callTool(
+              toolName,
+              toolArgs,
+              ipcClient,
+              isEval && toolName === "beacon_mod_tool" && toolArgs.action === "call"
+                ? { readOnlyOnly: true }
+                : undefined
+            );
             if (toolName === "beacon_control_session" && (toolArgs.action === "end" || toolArgs.action === "release")) {
               if (!toolArgs.sessionId || toolArgs.sessionId === managedSessionId) {
                 managedSessionId = null;
@@ -931,6 +918,12 @@ export function createPtcRuntime() {
             }
 
             const unwrapped = unwrapToolResult(toolName, toolResult, capturedImages, attachedImageIds, msg.extra);
+            if (!isEval && toolName === "beacon_mod_tool" && toolArgs.action === "call" && unwrapped?.mode === "MUTATING") {
+              usedMutating = true;
+              if (manageSession && !managedSessionId && !aborted && !skipCleanup) {
+                await ensureManagedSession();
+              }
+            }
             safeSendChild(child, {
               type: "call_result",
               id: msg.id,
@@ -938,6 +931,35 @@ export function createPtcRuntime() {
               result: unwrapped
             });
           } catch (err) {
+            if (err?.details?.reason === "READ_ONLY_VIOLATION" && err?.code !== "READ_ONLY_VIOLATION") {
+              err = new IpcRpcError("READ_ONLY_VIOLATION", err.message, err.details);
+            }
+            if (!isEval && toolName === "beacon_mod_tool" && toolArgs.action === "call" && err?.details?.mode === "MUTATING") {
+              usedMutating = true;
+              if (
+                manageSession &&
+                !managedSessionId &&
+                !aborted &&
+                !skipCleanup &&
+                err?.code !== "AI_CONTROL_ABORTED" &&
+                err?.code !== "UNAUTHORIZED"
+              ) {
+                try {
+                  await ensureManagedSession();
+                } catch (sessionErr) {
+                  if (sessionErr?.code === "AI_CONTROL_ABORTED") {
+                    aborted = true;
+                    finish({
+                      ok: false,
+                      error: sessionErr instanceof IpcRpcError
+                        ? sessionErr.toPayload()
+                        : { code: sessionErr.code, message: sessionErr.message }
+                    });
+                    return;
+                  }
+                }
+              }
+            }
             if (err?.code === "AI_CONTROL_ABORTED" || err?.code === "UNAUTHORIZED") {
               if (err.code === "AI_CONTROL_ABORTED") {
                 aborted = true;
@@ -1095,6 +1117,15 @@ function assertReadOnlyToolCall(toolName, args) {
     throw new IpcRpcError(
       "READ_ONLY_VIOLATION",
       `beacon_eval only permits action='get' for '${toolName}' (got '${args.action}')`
+    );
+  }
+  if (toolName === "beacon_mod_tool") {
+    if (args.action === "list" || args.action === "describe" || args.action === "call") {
+      return;
+    }
+    throw new IpcRpcError(
+      "READ_ONLY_VIOLATION",
+      `beacon_eval only permits action='list', 'describe', or 'call' for '${toolName}' (got '${args.action}')`
     );
   }
   throw new IpcRpcError(

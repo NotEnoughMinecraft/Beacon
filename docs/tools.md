@@ -1,6 +1,6 @@
 # Beacon MCP 工具与资源参考
 
-`mcp-bridge` 共暴露 **44 个 MCP 工具**与 **7 个只读资源**（定义见 `tools.mjs#159` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
+`mcp-bridge` 共暴露 **40 个 MCP 工具**与 **7 个只读资源**（定义见 `tools.mjs#160` 与 `resources.mjs#3`）。标记为 `MUTATING` 的工具受 R5 安全状态机约束，在玩家暂停（`ABORTED`）时会被拒绝并返回 `AI_CONTROL_ABORTED`；`READ_ONLY` 工具始终可用。
 
 ## R1 — 观察、查询与基础操控
 
@@ -12,7 +12,7 @@
 | `beacon_get_blocks` | `READ_ONLY` | 读取客户端已加载方块：单点、包围盒（最大体积 `4096`）或立方体（半径 `0..8`，默认 `3`，结果上限 `512`） |
 | `beacon_get_inventory` | `READ_ONLY` | 背包槽位 `0..40`、护甲、副手、当前快捷栏及已打开容器槽位 |
 | `beacon_get_performance` | `READ_ONLY` | FPS、帧耗时、集成服务端 MSPT/TPS、JVM 内存与线程数 |
-| `beacon_get_mods` | `READ_ONLY` | 已加载 Fabric 模组列表与软依赖状态 |
+| `beacon_get_mods` | `READ_ONLY` | 已加载 Fabric 模组列表与动态模组工具注册摘要 |
 | `beacon_get_registries` | `READ_ONLY` | 分页/过滤查询 `block`、`item`、`entity_type`、`biome`、`mob_effect`、`enchantment`、`data_component_type`（`biome`/`enchantment` 需世界或连接，`RegistryService.java#29`） |
 | `beacon_player_control` | `MUTATING` | `set_hotbar_slot`、`look_at`、`attack_entity`、`interact_entity`、`swing_hand`、`disconnect` |
 
@@ -47,17 +47,13 @@
 | `beacon_jvm_inspect` | `READ_ONLY` | `summary`、`threads`、`gc`（已脱敏敏感属性） |
 | `beacon_options_control` | 按 `action` | `get` 为 `READ_ONLY`，`set` 为 `MUTATING`；仅允许安全测试项：`pauseOnLostFocus`、`fov`（`30..110`）、`renderDistance`（`2..32`）、`guiScale`（`0..8`）、`gamma`（`0..5`）、`maxFps`（`10..260`）、`hideGui`、`masterVolume`/`musicVolume`（`0..1`）、`muteAudio`（`OptionsDebugService.java#102`） |
 
-## R4 — 服务器列表与软依赖集成
+## R4 — 服务器列表与动态模组工具
 
 | 工具 | 模式 | 说明 |
 |---|---|---|
 | `beacon_servers_list` | `READ_ONLY` | 读取 `servers.dat` 中的多人服务器条目 |
-| `beacon_server_connect` | `MUTATING` | `connect`、`disconnect`、`cancel`（支持可选 `viaVersion`） |
-| `beacon_integrations_status` | `READ_ONLY` | 查看 `accountswitch` 与 `viafabricplus` 可用性与适配器信息 |
-| `beacon_account_list` | `READ_ONLY` | 当前账号及 `AccountSwitch` 保存账号（缺失时降级提示） |
-| `beacon_account_switch` | `MUTATING` | 通过 `AccountSwitch` 切换账号（缺失时返回 `MOD_NOT_AVAILABLE`） |
-| `beacon_via_versions` | `READ_ONLY` | 查询 `ViaFabricPlus` 支持的协议版本与当前目标版本 |
-| `beacon_via_set_version` | `MUTATING` | 设置 `ViaFabricPlus` 目标协议版本（缺失时返回 `MOD_NOT_AVAILABLE`） |
+| `beacon_server_connect` | `MUTATING` | `connect`、`disconnect`、`cancel` |
+| `beacon_mod_tool` | 按目标工具 | `list`、`describe` 为 `READ_ONLY`；`call` 原子校验并执行目标动态工具声明的 `READ_ONLY` / `MUTATING` 模式（`ModToolRegistry.java#239`、`ModToolRegistry.java#258`）。第三方模组通过 `ModToolRegistry` 或 Fabric `"beacon"` entrypoint（`ModToolRegistrar`）按需注册，不再内置固定第三方模组工具 |
 
 ## R5 — 安全状态与控制会话
 
@@ -86,7 +82,7 @@
 | `beacon://logs/latest` | 内存缓冲区最新 `200` 行日志 |
 | `beacon://packets/recent` | 最近 `100` 条捕获的 Netty 数据包 |
 | `beacon://events/recent` | 最近 `100` 条已追踪的 Fabric 事件调用 |
-| `beacon://mods` | 已加载 Fabric 模组与软依赖状态 |
+| `beacon://mods` | 已加载 Fabric 模组与动态模组工具注册摘要 |
 | `beacon://servers` | `servers.dat` 保存的服务器列表 |
 | `beacon://viewport` | 虚拟视口、GUI 缩放、窗口聚焦/最小化与后台运行状态 |
 
@@ -109,4 +105,4 @@
 | `BRIDGE_MOD_UNREACHABLE` | Bridge 无法连接 Mod IPC 服务 |
 | `BRIDGE_TIMEOUT` | Bridge 到 Mod 的 HTTP 请求超时 |
 
-*注：`ptc-runtime.mjs` 还会产生沙盒专用错误码 `PTC_TIMEOUT`、`PTC_BUDGET_EXCEEDED` 与 `READ_ONLY_VIOLATION`（`ptc-runtime.mjs#822`、`ptc-runtime.mjs#911`、`ptc-runtime.mjs#1078`）。*
+*注：`ptc-runtime.mjs` 还会产生沙盒专用错误码 `PTC_TIMEOUT`、`PTC_BUDGET_EXCEEDED` 与 `READ_ONLY_VIOLATION`（`ptc-runtime.mjs#804`、`ptc-runtime.mjs#893`、`ptc-runtime.mjs#935`、`ptc-runtime.mjs#1106`）。*

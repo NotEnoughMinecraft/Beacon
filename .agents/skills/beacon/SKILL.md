@@ -20,7 +20,7 @@ The agent decides which tools and orchestration patterns to use. Follow the base
 - Confirm that the Mod IPC endpoint is reachable, and verify the target Minecraft version and current runtime state (in-world vs. menu screen).
 - Check the current R5 safety state: if paused/locked (`ABORTED`), do not execute any mutating operation and do not look for ways to unlock it; read-only inspection remains available, and you must ask the player to run `/beacon unlock` manually.
 - Verify runtime control state and viewport mode based on whether the task needs visual confirmation, background execution, or avoiding host mouse grabs; do not assume the window is focused or unminimized.
-- Before relying on third-party mods or optional soft dependencies, check the loaded mod list and soft-dependency availability.
+- Before relying on third-party mods or mod-provided integrations, check the loaded mod list and discover any dynamically registered mod tools along with their schemas and declared control modes.
 
 ## Execution & Teardown Constraints
 

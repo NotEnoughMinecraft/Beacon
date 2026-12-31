@@ -106,7 +106,7 @@ export function createToolRegistry(options = {}) {
       }));
   }
 
-  async function callTool(name, rawArgs, ipcClient) {
+  async function callTool(name, rawArgs, ipcClient, callCtx = {}) {
     if (!isPtcAllowed() && (name === "beacon_eval" || name === "beacon_run")) {
       throw new IpcRpcError("INVALID_PARAMS", `${name} is disabled on this relay server`);
     }
@@ -133,7 +133,8 @@ export function createToolRegistry(options = {}) {
         remote,
         getSkillsDir: resolveSkillsDir,
         toolRegistry: registry,
-        ptcRuntime
+        ptcRuntime,
+        readOnlyOnly: callCtx?.readOnlyOnly === true
       });
     }
 
@@ -1064,7 +1065,7 @@ function buildToolDefinitions() {
     },
 
     // =========================================================================
-    // R4 — Server List, Server Connection & Soft-Integrations
+    // R4 — Server List, Server Connection & Dynamic Mod Tools
     // =========================================================================
     {
       name: "beacon_servers_list",
@@ -1079,7 +1080,7 @@ function buildToolDefinitions() {
     },
     {
       name: "beacon_server_connect",
-      description: "Connect to a multiplayer server by address or serverIndex (optionally requesting a ViaFabricPlus target version), cancel connecting, or disconnect. Guarded by R5 safety lock.",
+      description: "Connect to a multiplayer server by address or serverIndex, cancel connecting, or disconnect. Guarded by R5 safety lock.",
       rpcMethod: "beacon/servers/connect",
       annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
       requiredFields: ["action"],
@@ -1094,73 +1095,85 @@ function buildToolDefinitions() {
           },
           address: { type: "string" },
           serverIndex: { type: "integer", minimum: 0 },
-          name: { type: "string" },
-          viaVersion: { type: "string" }
+          name: { type: "string" }
         }
       }
     },
     {
-      name: "beacon_integrations_status",
-      description: "Query availability and adapter status for soft-integrated mods (AccountSwitch and ViaFabricPlus).",
-      rpcMethod: "beacon/integrations/status",
-      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
+      name: "beacon_mod_tool",
+      description: "Discover, inspect, and invoke dynamic tools registered at runtime by loaded Fabric mods. Use action='list' to enumerate registered tools (optionally filtered by modId or substring filter), action='describe' to fetch a tool's full inputSchema and control mode, or action='call' to invoke it (each tool's declared READ_ONLY/MUTATING mode is enforced atomically by Beacon's R5 safety lock).",
+      annotations: { readOnlyHint: false },
+      requiredFields: ["action"],
       inputSchema: {
         type: "object",
         additionalProperties: false,
-        properties: {}
-      }
-    },
-    {
-      name: "beacon_account_list",
-      description: "Get the active Minecraft account plus saved accounts from AccountSwitch if available.",
-      rpcMethod: "beacon/account/list",
-      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
-      inputSchema: {
-        type: "object",
-        additionalProperties: false,
-        properties: {}
-      }
-    },
-    {
-      name: "beacon_account_switch",
-      description: "Switch active Minecraft account via AccountSwitch soft-integration (returns MOD_NOT_AVAILABLE if absent). Guarded by R5 safety lock.",
-      rpcMethod: "beacon/account/switch",
-      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
-      requiredFields: ["identifier"],
-      inputSchema: {
-        type: "object",
-        additionalProperties: false,
-        required: ["identifier"],
+        required: ["action"],
         properties: {
-          identifier: { type: "string" },
-          offline: { type: "boolean" }
+          action: {
+            type: "string",
+            enum: ["list", "describe", "call"]
+          },
+          name: {
+            type: "string",
+            description: "Canonical tool name '<modId>:<toolName>' (or unique bare '<toolName>'), required for 'describe' and 'call'."
+          },
+          modId: {
+            type: "string",
+            description: "Optional mod ID filter (for 'list') or disambiguator (for 'describe'/'call')."
+          },
+          filter: {
+            type: "string",
+            description: "Optional case-insensitive substring filter on tool name, modId, or description (for 'list')."
+          },
+          includeSchema: {
+            type: "boolean",
+            default: false,
+            description: "If true with action='list', include each tool's full inputSchema."
+          },
+          args: {
+            type: "object",
+            additionalProperties: true,
+            description: "Arguments object forwarded to the mod tool handler when action='call'."
+          }
         }
-      }
-    },
-    {
-      name: "beacon_via_versions",
-      description: "List supported ViaFabricPlus protocol versions and current target version (gracefully reports availability when absent).",
-      rpcMethod: "beacon/via/versions",
-      annotations: { readOnlyHint: true, mode: CONTROL_MODES.READ_ONLY },
-      inputSchema: {
-        type: "object",
-        additionalProperties: false,
-        properties: {}
-      }
-    },
-    {
-      name: "beacon_via_set_version",
-      description: "Set target protocol version in ViaFabricPlus soft-integration (returns MOD_NOT_AVAILABLE if absent). Guarded by R5 safety lock.",
-      rpcMethod: "beacon/via/set_version",
-      annotations: { readOnlyHint: false, mode: CONTROL_MODES.MUTATING },
-      requiredFields: ["version"],
-      inputSchema: {
-        type: "object",
-        additionalProperties: false,
-        required: ["version"],
-        properties: {
-          version: { type: "string" }
+      },
+      async execute(args, ipcClient, ctx) {
+        if (args.action === "list") {
+          const rpcParams = {
+            includeSchema: args.includeSchema === true
+          };
+          if (args.modId !== undefined) rpcParams.modId = args.modId;
+          if (args.filter !== undefined) rpcParams.filter = args.filter;
+          const result = await ipcClient.callRpc("beacon/mod_tools/list", rpcParams);
+          return textJsonResult(result);
         }
+
+        if (typeof args.name !== "string" || args.name.trim().length === 0) {
+          throw new IpcRpcError("INVALID_PARAMS", `beacon_mod_tool '${args.action}' requires a non-empty 'name' string`);
+        }
+
+        if (args.action === "describe") {
+          const rpcParams = {
+            name: args.name.trim(),
+            includeSchema: true
+          };
+          if (args.modId !== undefined) rpcParams.modId = args.modId;
+          const result = await ipcClient.callRpc("beacon/mod_tools/list", rpcParams);
+          return textJsonResult(result);
+        }
+
+        if (args.action === "call") {
+          const rpcParams = {
+            name: args.name.trim(),
+            args: args.args ?? {}
+          };
+          if (args.modId !== undefined) rpcParams.modId = args.modId;
+          if (ctx.readOnlyOnly === true) rpcParams.readOnlyOnly = true;
+          const result = await ipcClient.callRpc("beacon/mod_tools/call", rpcParams);
+          return textJsonResult(result);
+        }
+
+        throw new IpcRpcError("INVALID_PARAMS", `Invalid beacon_mod_tool action '${args.action}'. Expected 'list', 'describe', or 'call'.`);
       }
     },
 

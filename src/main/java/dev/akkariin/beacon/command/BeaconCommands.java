@@ -2,8 +2,7 @@ package dev.akkariin.beacon.command;
 
 import dev.akkariin.beacon.client.BeaconClient;
 import dev.akkariin.beacon.config.BeaconConfig;
-import dev.akkariin.beacon.integration.IntegrationRegistry;
-import dev.akkariin.beacon.integration.IntegrationStatus;
+import dev.akkariin.beacon.integration.ModToolRegistry;
 import dev.akkariin.beacon.ipc.IpcServer;
 import dev.akkariin.beacon.ipc.RelayClient;
 import dev.akkariin.beacon.safety.SafetyController;
@@ -21,7 +20,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
 import java.nio.file.Path;
-import java.util.Map;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -100,14 +99,14 @@ public final class BeaconCommands {
                 .append(Component.literal(" | abortKey=" + snap.abortKey() + " | session=" + sessionDesc)
                         .withStyle(ChatFormatting.WHITE)));
 
-        Map<String, IntegrationStatus> integrations = IntegrationRegistry.getInstance().getAllStatuses();
-        IntegrationStatus asStatus = integrations.get("accountswitch");
-        IntegrationStatus viaStatus = integrations.get("viafabricplus");
-        sendFeedback(source, Component.literal("  Integrations: ")
+        ModToolRegistry modToolRegistry = ModToolRegistry.getInstance();
+        List<String> modIds = modToolRegistry.getRegisteredModIds();
+        String modToolsSummary = modToolRegistry.isEmpty()
+                ? "0 registered"
+                : modToolRegistry.size() + " registered (" + String.join(", ", modIds) + ")";
+        sendFeedback(source, Component.literal("  Mod Tools: ")
                 .withStyle(ChatFormatting.GRAY)
-                .append(Component.literal("AccountSwitch=" + formatIntegration(asStatus)
-                        + ", ViaFabricPlus=" + formatIntegration(viaStatus))
-                        .withStyle(ChatFormatting.AQUA)));
+                .append(Component.literal(modToolsSummary).withStyle(ChatFormatting.AQUA)));
         return 1;
     }
 
@@ -271,17 +270,6 @@ public final class BeaconCommands {
             ChatService.recordIncomingStatic("client_command", "beacon", message.getString(), false);
         }
         source.sendFeedback(message);
-    }
-
-    private static String formatIntegration(IntegrationStatus status) {
-        if (status == null) {
-            return "absent";
-        }
-        if (status.available()) {
-            String ver = status.version() != null ? status.version() : "unknown";
-            return "available (" + ver + ", " + status.adapterType() + ")";
-        }
-        return "absent (" + status.adapterType() + ")";
     }
 
     private static String maskToken(String token) {

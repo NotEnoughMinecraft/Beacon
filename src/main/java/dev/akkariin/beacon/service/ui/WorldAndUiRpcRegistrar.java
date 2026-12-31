@@ -21,8 +21,8 @@ import java.util.Objects;
 /**
  * Registers all R1 world/player/registry/control and R2 screenshot/screen/input/keybinding RPC methods.
  *
- * <p>Note: {@code beacon/mods/list} is registered by M3b's {@code ServerAndIntegrationRpcRegistrar}
- * alongside {@code IntegrationRegistry}.</p>
+ * <p>Note: {@code beacon/mods/list} is registered by {@code ServerAndIntegrationRpcRegistrar}
+ * alongside {@code ModToolRegistry}.</p>
  */
 public final class WorldAndUiRpcRegistrar {
 

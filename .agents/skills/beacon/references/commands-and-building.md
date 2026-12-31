@@ -11,6 +11,6 @@ The agent decides which tools to use for queries, commands, or building; complet
 
 ## Before Building & Bulk Edits
 
-- Before constructing buildings or making large terrain edits, check the loaded mod list for **WorldEdit** or similar building helpers, then decide whether to use mod commands, vanilla commands, or block-by-block actions.
+- Before constructing buildings or making large terrain edits, check the loaded mod list and any dynamically registered mod tools for building helpers, then decide whether to use dynamic mod tools, mod commands, vanilla commands, or block-by-block actions.
 - Before bulk placement or clearing, verify player position, facing direction, target coordinate bounds, whether relevant chunks are loaded, and existing blocks in the area to avoid overwriting existing structures or operating on unloaded chunks.
 - Commands and block updates may apply asynchronously; inspect chat feedback or actual block state in the target area after execution to confirm the result before moving to the next step.

@@ -65,5 +65,5 @@ stateDiagram-v2
 
 - **虚拟视口（`ViewportController.java#15`）**：允许独立于物理窗口尺寸设置渲染分辨率（`320..3840` × `240..2160`）与 `guiScale` 覆盖，在最小化或超过 Xvfb 分辨率时仍可按目标尺寸渲染与截图。
 - **隔离命令补全（`CommandCompletionService.java#130`、`MixinClientPacketListener.java#24`）**：使用独立请求 ID 段与 `ThreadLocal` 拦截会话，向服务端发起 `ASK_SERVER` 或直连补全请求时不会污染玩家打开的聊天框建议。
-- **软依赖集成**：`AccountSwitch` 与 `ViaFabricPlus` 通过反射适配器按需加载，缺失时对应工具返回 `MOD_NOT_AVAILABLE`。
+- **动态模组工具注册**：第三方模组通过 `ModToolRegistry` 或 Fabric `"beacon"` entrypoint（`ModToolRegistrar`、`BeaconClient.java#150`）在运行时注册工具定义与 `ControlMode`，由单一 `beacon_mod_tool` 工具暴露（`list` / `describe` / `call`）；不再内置固定第三方模组适配器。
 - **PTC 与表达式系统**：详见 [.agents/skills/beacon/references/ptc-and-expressions.md](../.agents/skills/beacon/references/ptc-and-expressions.md)。

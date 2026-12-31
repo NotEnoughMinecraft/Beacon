@@ -6,7 +6,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.akkariin.beacon.agent.BeaconAgent;
 import dev.akkariin.beacon.config.BeaconConfig;
-import dev.akkariin.beacon.integration.IntegrationRegistry;
+import dev.akkariin.beacon.integration.ModToolDefinition;
+import dev.akkariin.beacon.integration.ModToolRegistry;
 import dev.akkariin.beacon.ipc.ClientThreadExecutor;
 import dev.akkariin.beacon.ipc.ControlMode;
 import dev.akkariin.beacon.ipc.IpcServer;
@@ -49,7 +50,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * End-to-end black-box acceptance test exercising:
  * real Node mcp-bridge (stdio NDJSON) <-> real Java IpcServer (HTTP + Bearer + beacon-runtime.json)
- * <-> RpcDispatcher + SafetyController + LogService + IntegrationRegistry + BytecodeService
+ * <-> RpcDispatcher + SafetyController + LogService + ModToolRegistry + BytecodeService
  * inside a forked JVM launched with a real {@code -javaagent} ({@link BeaconAgent}).
  */
 class LiveBridgeAndAgentE2ETest {
@@ -91,15 +92,33 @@ class LiveBridgeAndAgentE2ETest {
                     new OptionsDebugService()
             ).registerAll(dispatcher);
 
-            IntegrationRegistry integrationRegistry = new IntegrationRegistry();
+            ModToolRegistry modToolRegistry = new ModToolRegistry();
+            JsonObject readSchema = new JsonObject();
+            readSchema.addProperty("type", "object");
+            JsonObject readProps = new JsonObject();
+            JsonObject msgProp = new JsonObject();
+            msgProp.addProperty("type", "string");
+            readProps.add("msg", msgProp);
+            readSchema.add("properties", readProps);
+            modToolRegistry.registerSync(
+                    new ModToolDefinition("samplemod", "echo", "Echoes a message", ControlMode.READ_ONLY, readSchema),
+                    ctx -> {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("echo", ctx.optString("msg", "default"));
+                        return out;
+                    }
+            );
+            modToolRegistry.registerSync(
+                    new ModToolDefinition("samplemod", "mutate", "Performs a sample mutation", ControlMode.MUTATING, null),
+                    ctx -> {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("changed", true);
+                        return out;
+                    }
+            );
             new ServerAndIntegrationRpcRegistrar(
-                    integrationRegistry,
-                    new ServerConnectionService(integrationRegistry),
-                    () -> new ServerAndIntegrationRpcRegistrar.ActiveUserInfo(
-                            "LiveE2EPlayer",
-                            "00000000-0000-0000-0000-000000000042",
-                            "offline"
-                    )
+                    modToolRegistry,
+                    new ServerConnectionService()
             ).registerAll(dispatcher);
 
             // Ensure target class is loaded before live export/redefine
@@ -189,7 +208,7 @@ class LiveBridgeAndAgentE2ETest {
             sendMcpNotification(nodeIn, "notifications/initialized", new JsonObject());
 
             JsonObject toolsResp = sendMcpRequest(nodeIn, nodeOut, seq++, "tools/list", new JsonObject());
-            assertEquals(44, toolsResp.getAsJsonObject("result").getAsJsonArray("tools").size());
+            assertEquals(40, toolsResp.getAsJsonObject("result").getAsJsonArray("tools").size());
 
             // 2. Real beacon_health + beacon://status via BEACON_RUNTIME_FILE + Bearer auth
             JsonObject healthTool = callTool(nodeIn, nodeOut, seq++, "beacon_health", new JsonObject());
@@ -268,10 +287,45 @@ class LiveBridgeAndAgentE2ETest {
             assertTrue(parseToolTextJson(restoreTool).get("restored").getAsBoolean());
             assertEquals(42, readSampleValueOverHttp(runtimeFile));
 
-            // 5. Real soft-integration error loop (MOD_NOT_AVAILABLE)
-            JsonObject accSwitch = callTool(nodeIn, nodeOut, seq++, "beacon_account_switch", jsonObj("identifier", "Alt"));
-            assertTrue(accSwitch.get("isError").getAsBoolean());
-            assertEquals("MOD_NOT_AVAILABLE", parseToolTextJson(accSwitch).get("code").getAsString());
+            // 5. Real dynamic mod tool list/describe/call/eval-enforcement & METHOD_NOT_FOUND loop
+            JsonObject listedTools = callTool(nodeIn, nodeOut, seq++, "beacon_mod_tool", jsonObj("action", "list"));
+            assertFalse(listedTools.get("isError").getAsBoolean(), "list failed: " + listedTools);
+            JsonObject listedJson = parseToolTextJson(listedTools);
+            assertEquals(2, listedJson.get("count").getAsInt());
+
+            JsonObject described = callTool(nodeIn, nodeOut, seq++, "beacon_mod_tool", jsonObj(
+                    "action", "describe",
+                    "name", "samplemod:echo"
+            ));
+            assertFalse(described.get("isError").getAsBoolean(), "describe failed: " + described);
+            assertTrue(parseToolTextJson(described).has("inputSchema"));
+
+            JsonObject echoRes = callTool(nodeIn, nodeOut, seq++, "beacon_mod_tool", jsonObj(
+                    "action", "call",
+                    "name", "samplemod:echo",
+                    "args", jsonObj("msg", "hello")
+            ));
+            assertFalse(echoRes.get("isError").getAsBoolean(), "echo failed: " + echoRes);
+            assertEquals("hello", parseToolTextJson(echoRes).getAsJsonObject("result").get("echo").getAsString());
+
+            JsonObject evalReadMod = callTool(nodeIn, nodeOut, seq++, "beacon_eval", jsonObj(
+                    "expr", "await beacon.modTool({ action: 'call', name: 'samplemod:echo', args: { msg: 'eval' } })"
+            ));
+            assertFalse(evalReadMod.get("isError").getAsBoolean(), "eval read mod tool failed: " + evalReadMod);
+            assertEquals("eval", parseToolTextJson(evalReadMod).getAsJsonObject("result").getAsJsonObject("result").get("echo").getAsString());
+
+            JsonObject evalMutMod = callTool(nodeIn, nodeOut, seq++, "beacon_eval", jsonObj(
+                    "expr", "await beacon.modTool({ action: 'call', name: 'samplemod:mutate', args: {} })"
+            ));
+            assertTrue(evalMutMod.get("isError").getAsBoolean(), "eval mutating mod tool should fail");
+            assertEquals("READ_ONLY_VIOLATION", parseToolTextJson(evalMutMod).getAsJsonObject("error").get("code").getAsString());
+
+            JsonObject missingModTool = callTool(nodeIn, nodeOut, seq++, "beacon_mod_tool", jsonObj(
+                    "action", "call",
+                    "name", "samplemod:missing"
+            ));
+            assertTrue(missingModTool.get("isError").getAsBoolean());
+            assertEquals("METHOD_NOT_FOUND", parseToolTextJson(missingModTool).get("code").getAsString());
 
             // 6. Real SafetyController session lock/unlock via MCP bridge
             JsonObject beginSess = callTool(nodeIn, nodeOut, seq++, "beacon_control_session", jsonObj(

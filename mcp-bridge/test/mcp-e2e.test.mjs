@@ -52,11 +52,7 @@ const EXPECTED_TOOLS = [
   "beacon_options_control",
   "beacon_servers_list",
   "beacon_server_connect",
-  "beacon_integrations_status",
-  "beacon_account_list",
-  "beacon_account_switch",
-  "beacon_via_versions",
-  "beacon_via_set_version",
+  "beacon_mod_tool",
   "beacon_safety_status",
   "beacon_control_session",
   "beacon_observe",
@@ -882,13 +878,13 @@ describe("Beacon MCP Bridge E2E", () => {
             }
           };
         }
-        if (method === "beacon/account/switch") {
+        if (method === "beacon/mod_tools/call") {
           return {
             ok: false,
             error: {
-              code: "MOD_NOT_AVAILABLE",
-              message: "AccountSwitch mod is not loaded",
-              details: { available: false, mod: "accountswitch" }
+              code: "METHOD_NOT_FOUND",
+              message: "Unknown dynamic mod tool: demo:missing",
+              details: { name: "demo:missing", registeredCount: 0, modIds: [] }
             }
           };
         }
@@ -937,11 +933,11 @@ describe("Beacon MCP Bridge E2E", () => {
       assert.equal(abortedPayload.details.aborted, true);
 
       const modMissing = await errClient.request("tools/call", {
-        name: "beacon_account_switch",
-        arguments: { identifier: "Steve" }
+        name: "beacon_mod_tool",
+        arguments: { action: "call", name: "demo:missing" }
       });
       assert.equal(modMissing.result.isError, true);
-      assert.equal(JSON.parse(modMissing.result.content[0].text).code, "MOD_NOT_AVAILABLE");
+      assert.equal(JSON.parse(modMissing.result.content[0].text).code, "METHOD_NOT_FOUND");
 
       const bcUnavail = await errClient.request("tools/call", {
         name: "beacon_bytecode_patch",
@@ -1445,8 +1441,61 @@ describe("Beacon MCP Bridge E2E", () => {
         if (method === "beacon/input/keyboard") {
           return { ok: true, result: { ok: true, received: params } };
         }
-        if (method === "beacon/via/set_version") {
-          return { ok: true, result: { ok: true, version: params.version } };
+        if (method === "beacon/mod_tools/list") {
+          if (params.name === "demo:echo") {
+            return {
+              ok: true,
+              result: {
+                name: "demo:echo",
+                modId: "demo",
+                toolName: "echo",
+                description: "Echo message",
+                mode: "READ_ONLY",
+                readOnly: true,
+                inputSchema: { type: "object", properties: { msg: { type: "string" } } }
+              }
+            };
+          }
+          return {
+            ok: true,
+            result: {
+              count: 2,
+              totalCount: 2,
+              modIds: ["demo"],
+              tools: [
+                { name: "demo:echo", modId: "demo", toolName: "echo", description: "Echo message", mode: "READ_ONLY", readOnly: true },
+                { name: "demo:mutate", modId: "demo", toolName: "mutate", description: "Mutate state", mode: "MUTATING", readOnly: false }
+              ]
+            }
+          };
+        }
+        if (method === "beacon/mod_tools/call") {
+          if (params.readOnlyOnly === true && params.name === "demo:mutate") {
+            return {
+              ok: false,
+              error: {
+                code: "INVALID_PARAMS",
+                message: "Mod tool 'demo:mutate' is MUTATING and cannot be called from a read-only context",
+                details: { reason: "READ_ONLY_VIOLATION", tool: "demo:mutate", modId: "demo", mode: "MUTATING" }
+              }
+            };
+          }
+          if (params.name === "demo:mutate") {
+            return {
+              ok: true,
+              result: { name: "demo:mutate", modId: "demo", toolName: "mutate", mode: "MUTATING", result: { changed: true } }
+            };
+          }
+          return {
+            ok: true,
+            result: { name: "demo:echo", modId: "demo", toolName: "echo", mode: "READ_ONLY", result: { echo: params.args?.msg ?? null } }
+          };
+        }
+        if (method === "beacon/safety/session") {
+          if (params.action === "begin") {
+            return { ok: true, result: { sessionActive: true, activeSessionId: "sess-mod-1" } };
+          }
+          return { ok: true, result: { sessionActive: false } };
         }
         if (method === "beacon/runtime/set") {
           return { ok: true, result: { ok: true, received: params } };
@@ -1553,7 +1602,7 @@ describe("Beacon MCP Bridge E2E", () => {
             await beacon.setText({ index: 0, text: "seed" });
             await beacon.focusWidget("Search", null);
             await beacon.typeText({ text: "hello", submit: null });
-            await beacon.viaSetVersion({ version: "1.20.4" });
+            await beacon.modTool({ action: "call", name: "demo:echo", args: { msg: "ok" } });
             await beacon.tapKey("key.keyboard.space", null);
             await beacon.lookAt({ yaw: 45, pitch: -10 });
             await beacon.runtimeSet({ noHostMouseGrab: null });
@@ -1577,7 +1626,10 @@ describe("Beacon MCP Bridge E2E", () => {
       const kbCalls = rpcLog.filter((r) => r.method === "beacon/input/keyboard");
       assert.deepEqual(kbCalls[0].params, { action: "type_text", text: "hello", submit: false });
       assert.deepEqual(kbCalls[1].params, { action: "tap", key: "key.keyboard.space", holdMs: 40 });
-      assert.equal(rpcLog.find((r) => r.method === "beacon/via/set_version").params.version, "1.20.4");
+      assert.deepEqual(rpcLog.find((r) => r.method === "beacon/mod_tools/call").params, {
+        name: "demo:echo",
+        args: { msg: "ok" }
+      });
       assert.deepEqual(rpcLog.find((r) => r.method === "beacon/player/control").params, {
         action: "look_at",
         yaw: 45,
@@ -1600,7 +1652,6 @@ describe("Beacon MCP Bridge E2E", () => {
               ["chatSendNull", () => beacon.chatSend(null)],
               ["typeTextObjNoText", () => beacon.typeText({ value: "abc" })],
               ["setTextBad", () => beacon.setText(0, { bad: true })],
-              ["viaBad", () => beacon.viaSetVersion({ ver: "1.20.4" })],
               ["hotbarNull", () => beacon.hotbar(null)],
               ["attackNull", () => beacon.attack(null)],
               ["lookAtNullCoord", () => beacon.lookAt({ x: null, y: 64, z: 0 })],
@@ -1623,7 +1674,6 @@ describe("Beacon MCP Bridge E2E", () => {
         chatSendNull: "INVALID_PARAMS",
         typeTextObjNoText: "INVALID_PARAMS",
         setTextBad: "INVALID_PARAMS",
-        viaBad: "INVALID_PARAMS",
         hotbarNull: "INVALID_PARAMS",
         attackNull: "INVALID_PARAMS",
         lookAtNullCoord: "INVALID_PARAMS",
@@ -1632,7 +1682,68 @@ describe("Beacon MCP Bridge E2E", () => {
       assert.equal(rpcLog.some((r) => r.method === "beacon/chat/send"), false);
       assert.equal(rpcLog.some((r) => r.method === "beacon/input/keyboard"), false);
       assert.equal(rpcLog.some((r) => r.method === "beacon/player/control"), false);
-      assert.equal(rpcLog.some((r) => r.method === "beacon/via/set_version"), false);
+
+      // 6. Dynamic mod tool discovery, eval read-only gating, and run session lifecycle
+      rpcLog.length = 0;
+      const modList = await client.request("tools/call", {
+        name: "beacon_mod_tool",
+        arguments: { action: "list" }
+      });
+      assert.equal(modList.result.isError, false);
+      assert.equal(JSON.parse(modList.result.content[0].text).count, 2);
+
+      const modDescribe = await client.request("tools/call", {
+        name: "beacon_mod_tool",
+        arguments: { action: "describe", name: "demo:echo" }
+      });
+      assert.equal(modDescribe.result.isError, false);
+      assert.equal(JSON.parse(modDescribe.result.content[0].text).mode, "READ_ONLY");
+
+      const modMissingName = await client.request("tools/call", {
+        name: "beacon_mod_tool",
+        arguments: { action: "call" }
+      });
+      assert.equal(modMissingName.result.isError, true);
+      assert.equal(JSON.parse(modMissingName.result.content[0].text).code, "INVALID_PARAMS");
+
+      // beacon_eval forwards readOnlyOnly=true for dynamic mod tool calls and maps READ_ONLY_VIOLATION
+      const evalModRead = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "await beacon.modTool({ action: 'call', name: 'demo:echo', args: { msg: 'ro' } })" }
+      });
+      assert.equal(evalModRead.result.isError, false);
+      assert.equal(JSON.parse(evalModRead.result.content[0].text).result.result.echo, "ro");
+      assert.equal(rpcLog.findLast((r) => r.method === "beacon/mod_tools/call").params.readOnlyOnly, true);
+
+      const evalModWrite = await client.request("tools/call", {
+        name: "beacon_eval",
+        arguments: { expr: "await beacon.modTool({ action: 'call', name: 'demo:mutate', args: {} })" }
+      });
+      assert.equal(evalModWrite.result.isError, true);
+      assert.equal(JSON.parse(evalModWrite.result.content[0].text).error.code, "READ_ONLY_VIOLATION");
+
+      // beacon_run does not start a managed session for READ_ONLY mod tools
+      rpcLog.length = 0;
+      const runModRo = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: { code: "return (await beacon.modTool({ action: 'call', name: 'demo:echo', args: { msg: 'run-ro' } })).result.echo;" }
+      });
+      assert.equal(runModRo.result.isError, false);
+      assert.equal(JSON.parse(runModRo.result.content[0].text).result, "run-ro");
+      assert.equal(rpcLog.some((r) => r.method === "beacon/safety/session"), false);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/runtime/set"), false);
+
+      // beacon_run starts and cleans up a managed session once a MUTATING mod tool runs
+      rpcLog.length = 0;
+      const runModMut = await client.request("tools/call", {
+        name: "beacon_run",
+        arguments: { code: "return (await beacon.modTool({ action: 'call', name: 'demo:mutate', args: {} })).result.changed;" }
+      });
+      assert.equal(runModMut.result.isError, false);
+      assert.equal(JSON.parse(runModMut.result.content[0].text).result, true);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/safety/session" && r.params.action === "begin"), true);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/safety/session" && r.params.action === "end"), true);
+      assert.equal(rpcLog.some((r) => r.method === "beacon/runtime/set" && r.params.releaseAllInputs === true), true);
     } finally {
       await client.close();
       await mockServer.close();

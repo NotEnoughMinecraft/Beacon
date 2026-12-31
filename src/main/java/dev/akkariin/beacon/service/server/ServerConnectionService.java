@@ -3,9 +3,6 @@ package dev.akkariin.beacon.service.server;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.akkariin.beacon.compat.BeaconCompat;
-import dev.akkariin.beacon.integration.IntegrationRegistry;
-import dev.akkariin.beacon.integration.IntegrationStatus;
-import dev.akkariin.beacon.integration.ViaFabricPlusAdapter;
 import dev.akkariin.beacon.ipc.RpcContext;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.ipc.RpcException;
@@ -23,22 +20,14 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 
 import java.util.Locale;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * R4 multiplayer server list & connection control service with ViaFabricPlus soft-integration.
+ * R4 multiplayer server list & connection control service.
  */
 public final class ServerConnectionService {
 
-    private final IntegrationRegistry integrationRegistry;
-
     public ServerConnectionService() {
-        this(IntegrationRegistry.getInstance());
-    }
-
-    public ServerConnectionService(IntegrationRegistry integrationRegistry) {
-        this.integrationRegistry = Objects.requireNonNull(integrationRegistry, "integrationRegistry");
     }
 
     public CompletableFuture<JsonObject> listServers(RpcContext ctx) {
@@ -46,10 +35,6 @@ public final class ServerConnectionService {
             Minecraft client = Minecraft.getInstance();
             ServerList serverList = new ServerList(client);
             serverList.load();
-
-            ViaFabricPlusAdapter viaAdapter = integrationRegistry.getViaFabricPlusAdapter();
-            IntegrationStatus viaStatus = viaAdapter.getStatus();
-            String globalViaVersion = viaStatus.available() ? viaAdapter.getCurrentTargetVersion() : null;
 
             JsonArray serversArr = new JsonArray();
             for (int i = 0; i < serverList.size(); i++) {
@@ -72,9 +57,6 @@ public final class ServerConnectionService {
                     playersObj.addProperty("online", data.players.online());
                     playersObj.addProperty("max", data.players.max());
                     entry.add("players", playersObj);
-                }
-                if (globalViaVersion != null) {
-                    entry.addProperty("viaVersion", globalViaVersion);
                 }
                 serversArr.add(entry);
             }
@@ -152,23 +134,7 @@ public final class ServerConnectionService {
         }
 
         String label = ctx.optString("name", null);
-        String viaVersion = ctx.optString("viaVersion", null);
-        String appliedViaVersion = null;
-        if (viaVersion != null && !viaVersion.isBlank()) {
-            ViaFabricPlusAdapter viaAdapter = integrationRegistry.getViaFabricPlusAdapter();
-            IntegrationStatus viaStatus = viaAdapter.getStatus();
-            if (!viaStatus.available()) {
-                throw new RpcException(
-                        RpcErrorCode.MOD_NOT_AVAILABLE,
-                        "ViaFabricPlus is not available to set viaVersion '" + viaVersion + "': " + viaStatus.reason(),
-                        viaStatus.toModDetailsJson()
-                );
-            }
-            appliedViaVersion = viaAdapter.setTargetVersion(viaVersion.trim());
-        }
-
         final String finalAddress = address != null ? address.trim() : null;
-        final String finalViaVersion = appliedViaVersion;
 
         return ctx.clientExecutor().supplyAsync(() -> {
             Minecraft client = Minecraft.getInstance();
@@ -214,9 +180,6 @@ public final class ServerConnectionService {
             res.addProperty("connecting", true);
             res.addProperty("name", targetData.name);
             res.addProperty("address", targetData.ip);
-            if (finalViaVersion != null) {
-                res.addProperty("viaVersion", finalViaVersion);
-            }
             return res;
         }, ctx.timeoutMs());
     }

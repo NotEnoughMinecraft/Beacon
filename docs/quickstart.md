@@ -101,11 +101,11 @@ MCP 客户端配置模板（Claude Desktop / Cursor / Codex 等）：
 - **控制中状态**：任意 `MUTATING` 调用或控制会话都会激活滚动租约，客户端显示 GPU 着色器流光边框、全息虚拟光标与顶部毛玻璃状态卡片（着色器不可用时回退 2D 边框/光标，`SafetyOverlayRenderer.java#107`），并隔离本地键鼠干扰。
 - **暂停与解锁**：按下 `F8` 或执行 `/beacon abort` 会立即暂停 AI 控制并释放按住的按键；此后所有 `MUTATING` MCP 调用返回 `AI_CONTROL_ABORTED`，**只读工具仍可用**。**不存在任何 MCP 解锁接口，也不支持再按一次 `F8` 切换解锁**——恢复控制必须由玩家手动执行 `/beacon unlock`（`SafetyController.java#28-30`、`SafetyController.java#329`）。
 
-### 客户端命令（`BeaconCommands.java#45`）
+### 客户端命令（`BeaconCommands.java#37`）
 
 | 命令 | 作用 |
 |---|---|
-| `/beacon` 或 `/beacon status` | 查看 IPC 地址、安全状态、暂停键、活动会话与软依赖状态 |
+| `/beacon` 或 `/beacon status` | 查看 IPC 地址、安全状态、暂停键、活动会话与动态模组工具注册摘要 |
 | `/beacon abort` | 本地暂停 AI 控制并释放按键 |
 | `/beacon unlock` | 玩家手动解除暂停锁定 |
 | `/beacon ipc` | 查看 `beacon-runtime.json` 路径与脱敏后的 Token 提示 |

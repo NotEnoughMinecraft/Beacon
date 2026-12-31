@@ -11,6 +11,9 @@ import dev.akkariin.beacon.agent.BeaconAgent;
 import dev.akkariin.beacon.client.BeaconClient;
 import dev.akkariin.beacon.compat.BeaconCompat;
 import dev.akkariin.beacon.config.BeaconConfig;
+import dev.akkariin.beacon.integration.ModToolDefinition;
+import dev.akkariin.beacon.integration.ModToolRegistry;
+import dev.akkariin.beacon.ipc.ControlMode;
 import dev.akkariin.beacon.ipc.IpcServer;
 import dev.akkariin.beacon.ipc.RpcErrorCode;
 import dev.akkariin.beacon.mixin.render.MouseHandlerAccessor;
@@ -718,37 +721,49 @@ public final class BeaconAutoValidator {
                     "invalid wait_until expression rejection");
         });
 
-        // 4. R4 — Mods, Integrations, AccountSwitch, ViaFabricPlus, Servers
-        runCheck("R4 beacon/mods/list & beacon/integrations/status", passed, failed, () -> {
+        // 4. R4 — Mods, Dynamic Mod Tools, Servers
+        runCheck("R4 beacon/mods/list & beacon/mod_tools/list", passed, failed, () -> {
             JsonObject mods = callSuccess(http, baseUrl, token, seq, "beacon/mods/list", null);
             assertTrue(mods.get("count").getAsInt() > 0, "mods count > 0");
+            assertTrue(mods.has("dynamicTools") && mods.get("dynamicTools").isJsonObject(),
+                    "dynamicTools summary present");
 
-            JsonObject intStatus = callSuccess(http, baseUrl, token, seq, "beacon/integrations/status", null);
-            assertTrue(intStatus.has("accountswitch") && intStatus.has("viafabricplus"),
-                    "integration keys present");
+            JsonObject listed = callSuccess(http, baseUrl, token, seq, "beacon/mod_tools/list", null);
+            assertTrue(listed.has("tools") && listed.get("tools").isJsonArray(), "tools array present");
+            assertTrue(listed.has("modIds") && listed.get("modIds").isJsonArray(), "modIds array present");
         });
 
-        runCheck("R4 soft integrations without AccountSwitch/ViaFabricPlus", passed, failed, () -> {
-            JsonObject acctList = callSuccess(http, baseUrl, token, seq, "beacon/account/list", null);
-            assertTrue(acctList.has("activeAccount") && !acctList.get("activeAccount").isJsonNull(),
-                    "activeAccount present");
-            boolean hasAs = acctList.getAsJsonObject("integration").get("available").getAsBoolean();
-            if (!hasAs) {
-                JsonObject swParams = new JsonObject();
-                swParams.addProperty("identifier", "TestPlayer");
-                JsonObject err = callError(http, baseUrl, token, seq, "beacon/account/switch", swParams);
-                assertEquals(RpcErrorCode.MOD_NOT_AVAILABLE.name(), err.get("code").getAsString(),
-                        "AccountSwitch MOD_NOT_AVAILABLE");
-            }
+        runCheck("R4 dynamic mod tool registration, read-only & missing handling", passed, failed, () -> {
+            ModToolRegistry registry = ModToolRegistry.getInstance();
+            ModToolDefinition probeDef = new ModToolDefinition(
+                    "beacon",
+                    "autovalidator_echo",
+                    "Temporary AutoValidator dynamic mod tool",
+                    ControlMode.READ_ONLY,
+                    null
+            );
+            registry.registerSync(probeDef, ctx -> {
+                JsonObject out = new JsonObject();
+                out.addProperty("echo", ctx.optString("value", "ok"));
+                return out;
+            });
+            try {
+                JsonObject callParams = new JsonObject();
+                callParams.addProperty("name", "beacon:autovalidator_echo");
+                JsonObject toolArgs = new JsonObject();
+                toolArgs.addProperty("value", "ping");
+                callParams.add("args", toolArgs);
+                JsonObject res = callSuccess(http, baseUrl, token, seq, "beacon/mod_tools/call", callParams);
+                assertEquals("READ_ONLY", res.get("mode").getAsString(), "mode echoed");
+                assertEquals("ping", res.getAsJsonObject("result").get("echo").getAsString(), "echo result");
 
-            JsonObject viaVersions = callSuccess(http, baseUrl, token, seq, "beacon/via/versions", null);
-            boolean hasVia = viaVersions.get("available").getAsBoolean();
-            if (!hasVia) {
-                JsonObject setVer = new JsonObject();
-                setVer.addProperty("version", "1.21.4");
-                JsonObject err = callError(http, baseUrl, token, seq, "beacon/via/set_version", setVer);
-                assertEquals(RpcErrorCode.MOD_NOT_AVAILABLE.name(), err.get("code").getAsString(),
-                        "ViaFabricPlus MOD_NOT_AVAILABLE");
+                JsonObject missingParams = new JsonObject();
+                missingParams.addProperty("name", "beacon:does_not_exist");
+                JsonObject err = callError(http, baseUrl, token, seq, "beacon/mod_tools/call", missingParams);
+                assertEquals(RpcErrorCode.METHOD_NOT_FOUND.name(), err.get("code").getAsString(),
+                        "unknown dynamic tool METHOD_NOT_FOUND");
+            } finally {
+                registry.unregister(probeDef.fullName());
             }
         });
 

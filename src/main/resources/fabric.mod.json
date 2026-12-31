@@ -28,9 +28,5 @@
     "fabric-api": "*",
     "minecraft": "${minecraft_dependency}",
     "java": ">=25"
-  },
-  "suggests": {
-    "accountswitch": "*",
-    "viafabricplus": "*"
   }
 }
