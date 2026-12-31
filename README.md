@@ -1,5 +1,7 @@
 # Beacon
 
+阿卡琳姐姐要控制月宝
+
 让 AI Agent 安全操控你的**真实** Minecraft 客户端（Fabric `26.1`–`26.4`）。
 
 ## 为什么做 Beacon？
